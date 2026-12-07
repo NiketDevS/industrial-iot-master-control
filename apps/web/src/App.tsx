@@ -1,124 +1,903 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { Activity, AlertTriangle, ArrowRight, ArrowUpRight, Bell, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, Command, Download, Factory, Filter, Gauge, LayoutDashboard, LocateFixed, LogOut, Map, Menu, MoreHorizontal, Plus, Search, Settings2, ShieldCheck, SlidersHorizontal, Waves, Wifi, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  Bell,
+  ChevronLeft,
+  ChevronRight,
+  CircleHelp,
+  Download,
+  Eye,
+  EyeOff,
+  Factory,
+  LayoutDashboard,
+  LogOut,
+  Map,
+  Menu,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings2,
+  ShieldCheck,
+  Waves,
+  Wifi,
+  X,
+} from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { io, type Socket } from "socket.io-client";
+import { Metric } from "./components/Badges";
+import { HelpDialog } from "./components/HelpDialog";
+import { MapPage } from "./components/MapView";
+import { AdminPage, AlertsPage, AnalyticsPage } from "./components/OperationsViews";
+import { StationDetail, StationDialog, StationRow } from "./components/StationViews";
+import {
+  downloadCsv,
+  formatRelative,
+  type AlertItem,
+  type Fleet,
+  type Page,
+  type Station,
+  type User,
+} from "./types";
 
-type User = { id: string; email: string; name: string; role: "viewer" | "operator" | "admin" };
-type Station = { stationId: string; name: string; site?: string; active: boolean; location?: { latitude: number; longitude: number }; lastStatusReceivedAt?: string; operationalState?: "Online" | "Offline" | "Maintenance"; serialState?: "connected" | "connecting" | "disconnected"; edgeAppVersion?: string; edgeLastReadingAt?: string | null; lastTelemetryAt?: string; dataFreshness?: "fresh" | "stale" | "no-data"; readings?: { gas: number; baseline: number; temperature: number; humidity: number; quality: "Good" | "Moderate" | "Poor" | "Very Poor"; relay: 0 | 1 } };
-type Fleet = { stations: Station[]; summary: { total: number; online: number; attention: number } };
-type Page = "Overview" | "Stations" | "Map" | "Analytics" | "Alerts" | "Administration";
 const API = import.meta.env.VITE_API_URL || "http://localhost:4100";
-const links: { label: Page; icon: typeof LayoutDashboard }[] = [{ label: "Overview", icon: LayoutDashboard }, { label: "Stations", icon: Factory }, { label: "Map", icon: Map }, { label: "Analytics", icon: Activity }, { label: "Alerts", icon: Bell }, { label: "Administration", icon: Settings2 }];
 
-function readSession() { try { return JSON.parse(localStorage.getItem("master-session") || "null") as { token: string; user: User } | null; } catch { return null; } }
+const NAV_LINKS: { label: Page; icon: typeof LayoutDashboard }[] = [
+  { label: "Overview", icon: LayoutDashboard },
+  { label: "Stations", icon: Factory },
+  { label: "Map", icon: Map },
+  { label: "Analytics", icon: Activity },
+  { label: "Alerts", icon: Bell },
+  { label: "Administration", icon: Settings2 },
+];
+
+type StationFilter = "All stations" | "Online" | "Needs attention" | "Active only";
+
+function readSession() {
+  try {
+    return JSON.parse(localStorage.getItem("master-session") || "null") as { token: string; user: User } | null;
+  } catch {
+    return null;
+  }
+}
+
 function App() {
   const [session, setSession] = useState(readSession);
   const [page, setPage] = useState<Page>("Overview");
   const [fleet, setFleet] = useState<Fleet | null>(null);
-  const [alerts, setAlerts] = useState<Record<string, unknown>[]>([]);
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [range, setRange] = useState("24h");
+  const [chartMetric, setChartMetric] = useState<"gas" | "temperature">("gas");
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("All stations");
+  const [filter, setFilter] = useState<StationFilter>("All stations");
+  const [tablePage, setTablePage] = useState(1);
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [dialog, setDialog] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [selected, setSelected] = useState<Station | null>(null);
+  const [mapFocusStationId, setMapFocusStationId] = useState<string | null>(null);
   const [chartData, setChartData] = useState<{ time: string; gas: number; temperature: number }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [serviceState, setServiceState] = useState<{ database: string; mqtt: string } | null>(null);
 
-  const api = useCallback(async (path: string, init: RequestInit = {}) => {
-    if (!session) throw new Error("Sign in to continue.");
-    const response = await fetch(`${API}${path}`, { ...init, headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.token}`, ...init.headers } });
-    const body = await response.json().catch(() => ({}));
-    if (response.status === 401) { localStorage.removeItem("master-session"); setSession(null); throw new Error("Your session has expired. Sign in again."); }
-    if (!response.ok) throw new Error(body.error || "The request could not be completed.");
-    return body;
-  }, [session]);
+  const api = useCallback(
+    async (path: string, init: RequestInit = {}) => {
+      if (!session) throw new Error("Sign in to continue.");
+      const response = await fetch(`${API}${path}`, {
+        ...init,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.token}`,
+          ...init.headers,
+        },
+      });
+      const body = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        localStorage.removeItem("master-session");
+        setSession(null);
+        throw new Error("Your session has expired. Sign in again.");
+      }
+      if (!response.ok) throw new Error(body.error || "The request could not be completed.");
+      return body;
+    },
+    [session]
+  );
 
   const refresh = useCallback(async () => {
     if (!session) return;
+    setRefreshing(true);
     try {
-      const [nextFleet, nextAlerts, analytics, health] = await Promise.all([api("/api/fleet"), api("/api/alerts?status=open"), api(`/api/analytics/overview?range=${range}`), api("/api/health")]);
-      setFleet(nextFleet); setAlerts(nextAlerts.items || []);
+      const [nextFleet, nextAlerts, analytics, health] = await Promise.all([
+        api("/api/fleet"),
+        api("/api/alerts?status=open"),
+        api(`/api/analytics/overview?range=${range}`),
+        api("/api/health"),
+      ]);
+      setFleet(nextFleet);
+      setAlerts(nextAlerts.items || []);
       setServiceState({ database: health.database, mqtt: health.mqtt });
-      setChartData((analytics.buckets || []).map((entry: { _id: string; gas: number; temperature: number }) => ({ time: new Date(entry._id).toLocaleString([], { month: "short", day: "numeric", hour: range === "24h" ? "numeric" : undefined }), gas: Math.round(entry.gas), temperature: Number(entry.temperature.toFixed(1)) })));
-    } catch (error) { setNotice(error instanceof Error ? error.message : "Unable to refresh fleet data."); }
-    finally { setLoading(false); }
+      setLastSyncedAt(new Date().toISOString());
+      setChartData(
+        (analytics.buckets || []).map((entry: { _id: string; gas: number; temperature: number }) => ({
+          time: new Date(entry._id).toLocaleString([], {
+            month: "short",
+            day: "numeric",
+            hour: range === "24h" ? "numeric" : undefined,
+          }),
+          gas: Math.round(entry.gas),
+          temperature: Number(entry.temperature.toFixed(1)),
+        }))
+      );
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Unable to refresh fleet data.");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, [api, range, session]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
   useEffect(() => {
     if (!session) return;
     const socket: Socket = io(API, { auth: { token: session.token }, transports: ["websocket"] });
-    socket.on("connect", () => setNotice("")); socket.on("fleet:updated", () => void refresh()); socket.on("alerts:updated", () => void refresh());
-    socket.on("connect_error", () => setNotice("Live updates are reconnecting. Showing the latest saved data."));
+    socket.on("connect", () => setNotice(""));
+    socket.on("fleet:updated", () => void refresh());
+    socket.on("alerts:updated", () => void refresh());
+    socket.on("connect_error", () =>
+      setNotice("Live updates are reconnecting. Showing the latest saved data.")
+    );
     const timer = window.setInterval(() => void refresh(), 30000);
-    return () => { window.clearInterval(timer); socket.disconnect(); };
+    return () => {
+      window.clearInterval(timer);
+      socket.disconnect();
+    };
   }, [session, refresh]);
 
-  const filteredStations = useMemo(() => (fleet?.stations || []).filter((station) => `${station.name} ${station.stationId} ${station.site || ""}`.toLowerCase().includes(search.toLowerCase())).filter((station) => filter === "All stations" || (filter === "Needs attention" ? station.dataFreshness === "stale" || station.dataFreshness === "no-data" : station.active)), [fleet, filter, search]);
-  const signOut = () => { localStorage.removeItem("master-session"); setSession(null); setFleet(null); };
+  const filteredStations = useMemo(
+    () =>
+      (fleet?.stations || [])
+        .filter((station) =>
+          `${station.name} ${station.stationId} ${station.site || ""}`
+            .toLowerCase()
+            .includes(search.toLowerCase())
+        )
+        .filter((station) => {
+          if (filter === "All stations") return true;
+          if (filter === "Online") return station.operationalState === "Online";
+          if (filter === "Needs attention") {
+            return (
+              station.dataFreshness === "stale" ||
+              station.dataFreshness === "no-data" ||
+              station.operationalState === "Offline" ||
+              station.operationalState === "Maintenance"
+            );
+          }
+          return station.active;
+        }),
+    [fleet, filter, search]
+  );
 
-  if (!session) return <Login onLogin={(value) => { setSession(value); localStorage.setItem("master-session", JSON.stringify(value)); setLoading(true); }} />;
+  useEffect(() => {
+    setTablePage(1);
+  }, [search, filter, page]);
 
-  return <div className="app-shell">
-    <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
-      <div className="brand"><div className="brand-mark"><Waves size={18} strokeWidth={2.5} /></div><div><strong>airgrid</strong><span>MASTER CONTROL</span></div><button className="icon-btn nav-close" onClick={() => setMobileNav(false)} aria-label="Close navigation"><X size={18} /></button></div>
-      <div className="workspace-switch"><span className="workspace-avatar">N</span><div><strong>Northstar Industries</strong><span>Organization</span></div><ChevronDown size={15} /></div>
-      <div className="nav-label">WORKSPACE</div>
-      <nav className="nav-list">{links.map(({ label, icon: Icon }) => <button key={label} onClick={() => { setPage(label); setSelected(null); setMobileNav(false); }} className={`nav-item ${page === label ? "nav-active" : ""}`}><Icon size={17} /><span>{label}</span>{label === "Alerts" && alerts.length > 0 && <em>{alerts.length}</em>}</button>)}</nav>
-      <div className="sidebar-bottom"><div className="ingest-card"><div className="ingest-top"><span className={`pulse-dot ${serviceState?.mqtt === "connected" ? "" : "pulse-idle"}`} />Cloud ingestion</div><strong>{serviceState?.mqtt === "connected" ? "Connected" : serviceState?.mqtt === "disabled" ? "Not configured" : "Unavailable"}</strong><span>Database {serviceState?.database === "connected" ? "connected" : "unavailable"}</span></div><button className="nav-item help-link"><CircleHelp size={17} /><span>Help center</span><ArrowUpRight size={14} /></button><div className="account-row"><div className="user-avatar">{session.user.name.slice(0, 1).toUpperCase()}</div><div className="account-copy"><strong>{session.user.name}</strong><span>{session.user.role}</span></div><button className="icon-btn" onClick={signOut} title="Sign out" aria-label="Sign out"><LogOut size={16} /></button></div></div>
-    </aside>
-    {mobileNav && <button aria-label="Close menu overlay" className="nav-scrim" onClick={() => setMobileNav(false)} />}
-    <main className="main-content">
-      <header className="topbar"><div className="breadcrumbs"><button className="icon-btn menu-toggle" onClick={() => setMobileNav(true)} aria-label="Open navigation"><Menu size={19} /></button><span>Airgrid</span><ChevronRight size={14} /><strong>{selected ? selected.name : page}</strong></div><div className="topbar-actions"><div className="system-state"><span className={`pulse-dot ${serviceState?.database === "connected" && serviceState?.mqtt === "connected" ? "" : "pulse-idle"}`} />{serviceState?.database === "connected" ? serviceState.mqtt === "connected" ? "Services connected" : "MQTT unavailable" : "Service status unknown"}</div><button className="icon-btn notification-button" onClick={() => setPage("Alerts")} aria-label="Open alerts"><Bell size={18} />{alerts.length > 0 && <i />}</button><div className="top-avatar">{session.user.name.slice(0, 1).toUpperCase()}</div></div></header>
-      <div className="page-wrap">
-        {notice && <div className="notice" role="status"><Wifi size={15} />{notice}<button onClick={() => setNotice("")} aria-label="Dismiss"><X size={14} /></button></div>}
-        {selected ? <StationDetail api={api} station={selected} readings={fleet?.stations.find((item) => item.stationId === selected.stationId)?.readings} onBack={() => setSelected(null)} /> : page === "Overview" || page === "Stations" ? <>
-          <div className="page-heading"><div><h1>{page === "Overview" ? "Fleet overview" : "Stations"}</h1><p>Monitor station connectivity and air quality across your facilities.</p></div><div className="heading-actions"><button className="button button-secondary" onClick={() => void refresh()}><Activity size={15} />Refresh data</button>{session.user.role === "admin" && <button className="button button-primary" onClick={() => setDialog(true)}><Plus size={16} />Add station</button>}</div></div>
-          <div className="stat-row"><Metric label="Registered stations" value={loading ? "—" : fleet?.summary.total ?? 0} icon={<Factory size={17} />} note="Across all facilities" /><Metric label="Online stations" value={loading ? "—" : fleet?.summary.online ?? 0} icon={<Wifi size={17} />} note="From retained status / Last Will" tone={(fleet?.summary.online || 0) > 0 ? "green" : "neutral"} /><Metric label="Needs attention" value={loading ? "—" : fleet?.summary.attention ?? 0} icon={<AlertTriangle size={17} />} note="Stale or no telemetry" tone={(fleet?.summary.attention || 0) > 0 ? "amber" : "green"} /><Metric label="Open alerts" value={loading ? "—" : alerts.length} icon={<Bell size={17} />} note="Awaiting investigation" tone={alerts.length ? "red" : "neutral"} /></div>
-          <section className="chart-panel"><div className="panel-head"><div><h2>Fleet air quality</h2><p>Average gas readings across reporting stations</p></div><div className="chart-head-right"><span className="chart-legend"><i />Gas reading</span><div className="segmented">{([["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]] as const).map(([key, label]) => <button key={key} className={range === key ? "selected" : ""} onClick={() => setRange(key)}>{label}</button>)}</div></div></div>{chartData.length ? <div className="chart-area"><ResponsiveContainer width="100%" height="100%"><AreaChart data={chartData} margin={{ top: 12, right: 8, left: -14, bottom: 0 }}><defs><linearGradient id="gas-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#187b73" stopOpacity={0.2} /><stop offset="100%" stopColor="#187b73" stopOpacity={0.01} /></linearGradient></defs><CartesianGrid stroke="#e9edf0" vertical={false} /><XAxis dataKey="time" tickLine={false} axisLine={false} tick={{ fill: "#77838d", fontSize: 11 }} minTickGap={32} /><YAxis tickLine={false} axisLine={false} tick={{ fill: "#77838d", fontSize: 11 }} /><Tooltip contentStyle={{ border: "1px solid #e1e6e9", borderRadius: 9, boxShadow: "0 5px 18px #263b4914" }} /><Area type="monotone" dataKey="gas" stroke="#167c73" strokeWidth={2.2} fill="url(#gas-fill)" activeDot={{ r: 4, fill: "#167c73", stroke: "white", strokeWidth: 2 }} /></AreaChart></ResponsiveContainer></div> : <div className="chart-empty"><div className="chart-empty-icon"><Activity size={20} /></div><strong>{loading ? "Loading telemetry" : "No telemetry in this period"}</strong><span>{loading ? "Reading saved station data…" : "Once stations report, fleet trends will appear here."}</span></div>}</section>
-          <section className="stations-panel"><div className="panel-head table-panel-head"><div><h2>Station status</h2><p>Cloud connection, serial sensor state and telemetry freshness</p></div><button className="text-link" onClick={() => setPage("Stations")}>View all stations <ArrowRight size={14} /></button></div><div className="table-toolbar"><label className="search-field"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by name, ID or site" /></label><button className="filter-select" onClick={() => setFilter(filter === "All stations" ? "Needs attention" : "All stations")}><SlidersHorizontal size={15} />{filter}<ChevronDown size={14} /></button><button className="icon-btn export-btn" title="Export station list" onClick={() => exportCsv(filteredStations)}><Download size={16} /></button></div><div className="table-scroll"><table><thead><tr><th>STATION</th><th>FACILITY</th><th>CLOUD STATE</th><th>SERIAL STATE</th><th>LAST READING</th><th>DATA STATUS</th><th></th></tr></thead><tbody>{filteredStations.slice(0, page === "Overview" ? 7 : 100).map((station) => <StationRow key={station.stationId} station={station} onClick={() => setSelected(station)} />)}</tbody></table>{!loading && filteredStations.length === 0 && <div className="empty-table"><div className="empty-table-icon"><Factory size={19} /></div><strong>{fleet?.stations.length ? "No stations match your search" : "No stations registered yet"}</strong><span>{fleet?.stations.length ? "Try another name, ID, or filter." : "Register a station to begin monitoring your fleet."}</span>{!fleet?.stations.length && session.user.role === "admin" && <button className="button button-primary" onClick={() => setDialog(true)}><Plus size={15} />Register first station</button>}</div>}</div><div className="table-foot"><span>Showing {filteredStations.length ? 1 : 0}–{Math.min(filteredStations.length, page === "Overview" ? 7 : 100)} of {filteredStations.length} stations</span><div><button disabled aria-label="Previous page"><ChevronLeft size={16} /></button><button className="current-page">1</button><button disabled aria-label="Next page"><ChevronRight size={16} /></button></div></div></section>
-        </> : page === "Map" ? <MapPage stations={fleet?.stations || []} onSelect={setSelected} /> : page === "Analytics" ? <AnalyticsPage range={range} setRange={setRange} data={chartData} stations={fleet?.stations || []} /> : page === "Alerts" ? <AlertsPage alerts={alerts} api={api} refresh={refresh} /> : <AdminPage user={session.user} />}
-      </div><footer className="footer"><span>Airgrid Master Control</span><span>Data shown in UTC · <button onClick={() => setPage("Administration")}>Preferences</button></span></footer>
-    </main>
-    {dialog && <StationDialog api={api} onClose={() => setDialog(false)} onSaved={() => { setDialog(false); void refresh(); }} />}
-  </div>;
+  const pageSize = page === "Overview" ? 7 : 15;
+  const totalPages = Math.max(1, Math.ceil(filteredStations.length / pageSize));
+  const currentTablePage = Math.min(tablePage, totalPages);
+  const pagedStations = useMemo(
+    () => filteredStations.slice((currentTablePage - 1) * pageSize, currentTablePage * pageSize),
+    [filteredStations, currentTablePage, pageSize]
+  );
+
+  const liveSelected = useMemo(
+    () =>
+      selected
+        ? fleet?.stations.find((item) => item.stationId === selected.stationId) || selected
+        : null,
+    [fleet, selected]
+  );
+
+  const signOut = () => {
+    localStorage.removeItem("master-session");
+    setSession(null);
+    setFleet(null);
+    setSelected(null);
+  };
+
+  if (!session) {
+    return (
+      <Login
+        onLogin={(value) => {
+          setSession(value);
+          localStorage.setItem("master-session", JSON.stringify(value));
+          setLoading(true);
+        }}
+      />
+    );
+  }
+
+  const mqttLabel =
+    serviceState?.mqtt === "connected"
+      ? "Connected"
+      : serviceState?.mqtt === "disabled"
+        ? "Not configured"
+        : serviceState?.mqtt === "connecting"
+          ? "Connecting"
+          : "Unavailable";
+
+  const systemStatusText =
+    serviceState?.database === "connected"
+      ? serviceState.mqtt === "connected"
+        ? "Services connected"
+        : serviceState.mqtt === "disabled"
+          ? "MQTT not configured"
+          : "MQTT unavailable"
+      : "Service status unknown";
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
+        <div className="brand">
+          <div className="brand-mark">
+            <Waves size={19} strokeWidth={2.4} />
+          </div>
+          <div>
+            <strong>airgrid</strong>
+            <span>MASTER CONTROL</span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn nav-close"
+            onClick={() => setMobileNav(false)}
+            aria-label="Close navigation"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="workspace-badge">
+          <span className="workspace-avatar">N</span>
+          <div>
+            <strong>Northstar Industries</strong>
+            <span>Fleet Operations</span>
+          </div>
+        </div>
+
+        <div className="nav-label">MONITORING</div>
+        <nav className="nav-list">
+          {NAV_LINKS.map(({ label, icon: Icon }) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => {
+                setPage(label);
+                setSelected(null);
+                setMobileNav(false);
+              }}
+              className={`nav-item ${page === label && !selected ? "nav-active" : ""}`}
+            >
+              <Icon size={17} />
+              <span>{label}</span>
+              {label === "Alerts" && alerts.length > 0 && <em>{alerts.length}</em>}
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-bottom">
+          <div className="ingest-card">
+            <div className="ingest-top">
+              <span className={`pulse-dot ${serviceState?.mqtt === "connected" ? "" : "pulse-idle"}`} />
+              Cloud ingestion
+            </div>
+            <strong>{mqttLabel}</strong>
+            <span>Database {serviceState?.database === "connected" ? "connected" : "unavailable"}</span>
+          </div>
+
+          <button type="button" className="nav-item help-link" onClick={() => setHelpOpen(true)}>
+            <CircleHelp size={17} />
+            <span>Protocol & status guide</span>
+          </button>
+
+          <div className="account-row">
+            <div className="user-avatar">{session.user.name.slice(0, 1).toUpperCase()}</div>
+            <div className="account-copy">
+              <strong>{session.user.name}</strong>
+              <span>{session.user.role}</span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={signOut}
+              title="Sign out"
+              aria-label="Sign out"
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {mobileNav && (
+        <button
+          type="button"
+          aria-label="Close menu overlay"
+          className="nav-scrim"
+          onClick={() => setMobileNav(false)}
+        />
+      )}
+
+      <main className="main-content">
+        <header className="topbar">
+          <div className="breadcrumbs">
+            <button
+              type="button"
+              className="icon-btn menu-toggle"
+              onClick={() => setMobileNav(true)}
+              aria-label="Open navigation"
+            >
+              <Menu size={19} />
+            </button>
+            <button
+              type="button"
+              className="breadcrumb-root"
+              onClick={() => {
+                setPage("Overview");
+                setSelected(null);
+              }}
+            >
+              Airgrid
+            </button>
+            <ChevronRight size={14} />
+            {liveSelected ? (
+              <>
+                <button
+                  type="button"
+                  className="breadcrumb-root"
+                  onClick={() => setSelected(null)}
+                >
+                  {page}
+                </button>
+                <ChevronRight size={14} />
+                <strong>{liveSelected.name}</strong>
+              </>
+            ) : (
+              <strong>{page}</strong>
+            )}
+          </div>
+
+          <div className="topbar-actions">
+            {lastSyncedAt && <span className="sync-time">Synced {formatRelative(lastSyncedAt)}</span>}
+            <div className="system-state">
+              <span
+                className={`pulse-dot ${
+                  serviceState?.database === "connected" && serviceState?.mqtt === "connected"
+                    ? ""
+                    : "pulse-idle"
+                }`}
+              />
+              {systemStatusText}
+            </div>
+            <button
+              type="button"
+              className="icon-btn notification-button"
+              onClick={() => {
+                setPage("Alerts");
+                setSelected(null);
+              }}
+              aria-label="Open alerts"
+            >
+              <Bell size={18} />
+              {alerts.length > 0 && <i />}
+            </button>
+            <div className="top-avatar" title={`${session.user.name} (${session.user.role})`}>
+              {session.user.name.slice(0, 1).toUpperCase()}
+            </div>
+          </div>
+        </header>
+
+        <div className="page-wrap">
+          {notice && (
+            <div className="notice" role="status">
+              <Wifi size={15} />
+              <span>{notice}</span>
+              <button type="button" onClick={() => setNotice("")} aria-label="Dismiss">
+                <X size={15} />
+              </button>
+            </div>
+          )}
+
+          {liveSelected ? (
+            <StationDetail
+              api={api}
+              station={liveSelected}
+              readings={liveSelected.readings}
+              onBack={() => setSelected(null)}
+              onRefresh={refresh}
+              onShowOnMap={(stationId) => {
+                setSelected(null);
+                setMapFocusStationId(stationId);
+                setPage("Map");
+              }}
+            />
+          ) : page === "Overview" || page === "Stations" ? (
+            <>
+              <div className="page-heading">
+                <div>
+                  <h1>{page === "Overview" ? "Fleet overview" : "Station registry"}</h1>
+                  <p>Monitor station connectivity, sensor health, and air quality across your facilities.</p>
+                </div>
+                <div className="heading-actions">
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    disabled={refreshing}
+                    onClick={() => void refresh()}
+                  >
+                    <RefreshCw size={15} className={refreshing ? "spin-icon" : ""} />
+                    {refreshing ? "Refreshing…" : "Refresh data"}
+                  </button>
+                  {session.user.role === "admin" && (
+                    <button type="button" className="button button-primary" onClick={() => setDialog(true)}>
+                      <Plus size={16} />
+                      Add station
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="stat-row">
+                <Metric
+                  label="Registered stations"
+                  value={loading ? "—" : fleet?.summary.total ?? 0}
+                  icon={<Factory size={17} />}
+                  note="Across all facilities"
+                />
+                <Metric
+                  label="Online stations"
+                  value={loading ? "—" : fleet?.summary.online ?? 0}
+                  icon={<Wifi size={17} />}
+                  note="Retained MQTT status / LWT"
+                  tone={(fleet?.summary.online || 0) > 0 ? "green" : "neutral"}
+                />
+                <Metric
+                  label="Needs attention"
+                  value={loading ? "—" : fleet?.summary.attention ?? 0}
+                  icon={<AlertTriangle size={17} />}
+                  note="Stale or missing telemetry"
+                  tone={(fleet?.summary.attention || 0) > 0 ? "amber" : "green"}
+                />
+                <Metric
+                  label="Open alerts"
+                  value={loading ? "—" : alerts.length}
+                  icon={<Bell size={17} />}
+                  note="Awaiting investigation"
+                  tone={alerts.length ? "red" : "neutral"}
+                />
+              </div>
+
+              {page === "Overview" && (
+                <section className="chart-panel">
+                  <div className="panel-head">
+                    <div>
+                      <h2>{chartMetric === "gas" ? "Fleet air quality" : "Fleet ambient temperature"}</h2>
+                      <p>
+                        {chartMetric === "gas"
+                          ? "Average gas readings across reporting stations"
+                          : "Average ambient temperature (°C) across reporting stations"}
+                      </p>
+                    </div>
+                    <div className="chart-head-right">
+                      <div className="segmented" role="group" aria-label="Chart metric">
+                        <button
+                          type="button"
+                          className={chartMetric === "gas" ? "selected" : ""}
+                          onClick={() => setChartMetric("gas")}
+                        >
+                          Gas
+                        </button>
+                        <button
+                          type="button"
+                          className={chartMetric === "temperature" ? "selected" : ""}
+                          onClick={() => setChartMetric("temperature")}
+                        >
+                          Temp °C
+                        </button>
+                      </div>
+                      <div className="segmented" role="group" aria-label="Chart range">
+                        {(
+                          [
+                            ["24h", "24h"],
+                            ["7d", "7d"],
+                            ["30d", "30d"],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            className={range === key ? "selected" : ""}
+                            onClick={() => setRange(key)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  {chartData.length ? (
+                    <div className="chart-area">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={chartData} margin={{ top: 12, right: 10, left: -12, bottom: 0 }}>
+                          <defs>
+                            <linearGradient id="gas-fill" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#187b73" stopOpacity={0.22} />
+                              <stop offset="100%" stopColor="#187b73" stopOpacity={0.01} />
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid stroke="#e9edf0" vertical={false} />
+                          <XAxis
+                            dataKey="time"
+                            tickLine={false}
+                            axisLine={false}
+                            tick={{ fill: "#6f7f87", fontSize: 11 }}
+                            minTickGap={32}
+                          />
+                          <YAxis tickLine={false} axisLine={false} tick={{ fill: "#6f7f87", fontSize: 11 }} />
+                          <Tooltip
+                            contentStyle={{
+                              border: "1px solid #dbe3e6",
+                              borderRadius: 10,
+                              boxShadow: "0 8px 24px #1d363b1a",
+                              fontSize: 12,
+                            }}
+                          />
+                          <Area
+                            type="monotone"
+                            dataKey={chartMetric}
+                            name={chartMetric === "gas" ? "Gas" : "Temperature (°C)"}
+                            stroke="#167c73"
+                            strokeWidth={2.2}
+                            fill="url(#gas-fill)"
+                            activeDot={{ r: 4, fill: "#167c73", stroke: "white", strokeWidth: 2 }}
+                          />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    </div>
+                  ) : (
+                    <div className="chart-empty">
+                      <div className="chart-empty-icon">
+                        <Activity size={20} />
+                      </div>
+                      <strong>{loading ? "Loading telemetry" : "No telemetry in this period"}</strong>
+                      <span>
+                        {loading
+                          ? "Reading saved station data…"
+                          : "Once stations report, fleet trends will appear here."}
+                      </span>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              <section className="stations-panel">
+                <div className="panel-head table-panel-head">
+                  <div>
+                    <h2>Station status</h2>
+                    <p>Cloud connection, serial sensor state, latest reading, and telemetry freshness</p>
+                  </div>
+                  {page === "Overview" && (
+                    <button type="button" className="text-link" onClick={() => setPage("Stations")}>
+                      View all stations <ArrowRight size={14} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="table-toolbar">
+                  <label className="search-field">
+                    <Search size={16} />
+                    <input
+                      value={search}
+                      onChange={(event) => setSearch(event.target.value)}
+                      placeholder="Search by name, station ID, or facility"
+                    />
+                  </label>
+
+                  <div className="filter-pills" role="group" aria-label="Filter stations">
+                    {(["All stations", "Online", "Needs attention", "Active only"] as const).map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        className={`filter-pill ${filter === option ? "active" : ""}`}
+                        onClick={() => setFilter(option)}
+                      >
+                        {option}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="button button-secondary export-btn-labeled"
+                    disabled={!filteredStations.length}
+                    title="Export station list"
+                    onClick={() =>
+                      downloadCsv(
+                        "station-fleet.csv",
+                        [
+                          "Station ID",
+                          "Name",
+                          "Facility",
+                          "Cloud State",
+                          "Serial State",
+                          "Gas",
+                          "Temperature °C",
+                          "Quality",
+                          "Last telemetry",
+                          "Data freshness",
+                        ],
+                        filteredStations.map((s) => [
+                          s.stationId,
+                          s.name,
+                          s.site || "",
+                          s.operationalState || "Unknown",
+                          s.serialState || "Unknown",
+                          s.readings?.gas ?? "",
+                          s.readings?.temperature ?? "",
+                          s.readings?.quality ?? "",
+                          s.lastTelemetryAt || "",
+                          s.dataFreshness || "no-data",
+                        ])
+                      )
+                    }
+                  >
+                    <Download size={15} />
+                    <span>Export</span>
+                  </button>
+                </div>
+
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>STATION</th>
+                        <th>FACILITY</th>
+                        <th>CLOUD STATE</th>
+                        <th>SERIAL STATE</th>
+                        <th>LATEST TELEMETRY</th>
+                        <th>LAST READING</th>
+                        <th>DATA STATUS</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pagedStations.map((station) => (
+                        <StationRow
+                          key={station.stationId}
+                          station={station}
+                          onClick={() => setSelected(station)}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+
+                  {!loading && filteredStations.length === 0 && (
+                    <div className="empty-table">
+                      <div className="empty-table-icon">
+                        <Factory size={19} />
+                      </div>
+                      <strong>
+                        {fleet?.stations.length ? "No stations match your filter" : "No stations registered yet"}
+                      </strong>
+                      <span>
+                        {fleet?.stations.length
+                          ? "Try another name, station ID, or filter preset."
+                          : "Register a station to begin monitoring your fleet."}
+                      </span>
+                      {!fleet?.stations.length && session.user.role === "admin" && (
+                        <button type="button" className="button button-primary" onClick={() => setDialog(true)}>
+                          <Plus size={15} />
+                          Register first station
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="table-foot">
+                  <span>
+                    Showing {filteredStations.length ? (currentTablePage - 1) * pageSize + 1 : 0}–
+                    {Math.min(filteredStations.length, currentTablePage * pageSize)} of {filteredStations.length}{" "}
+                    {filteredStations.length === 1 ? "station" : "stations"}
+                  </span>
+                  <div>
+                    <button
+                      type="button"
+                      disabled={currentTablePage <= 1}
+                      onClick={() => setTablePage((p) => Math.max(1, p - 1))}
+                      aria-label="Previous page"
+                    >
+                      <ChevronLeft size={16} />
+                    </button>
+                    <button type="button" className="current-page">
+                      {currentTablePage}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={currentTablePage >= totalPages}
+                      onClick={() => setTablePage((p) => Math.min(totalPages, p + 1))}
+                      aria-label="Next page"
+                    >
+                      <ChevronRight size={16} />
+                    </button>
+                  </div>
+                </div>
+              </section>
+            </>
+          ) : page === "Map" ? (
+            <MapPage
+              stations={fleet?.stations || []}
+              alerts={alerts}
+              focusStationId={mapFocusStationId}
+              onClearFocus={() => setMapFocusStationId(null)}
+              onSelect={setSelected}
+            />
+          ) : page === "Analytics" ? (
+            <AnalyticsPage
+              range={range}
+              setRange={setRange}
+              data={chartData}
+              stations={fleet?.stations || []}
+              onSelectStation={setSelected}
+            />
+          ) : page === "Alerts" ? (
+            <AlertsPage
+              alerts={alerts}
+              stations={fleet?.stations || []}
+              userRole={session.user.role}
+              api={api}
+              refresh={refresh}
+            />
+          ) : (
+            <AdminPage user={session.user} serviceState={serviceState} api={api} />
+          )}
+        </div>
+
+        <footer className="footer">
+          <span>Airgrid Master Control</span>
+          <span>
+            Timestamps shown in UTC ·{" "}
+            <button
+              type="button"
+              onClick={() => {
+                setPage("Administration");
+                setSelected(null);
+              }}
+            >
+              System settings
+            </button>
+          </span>
+        </footer>
+      </main>
+
+      {dialog && (
+        <StationDialog
+          api={api}
+          onClose={() => setDialog(false)}
+          onSaved={() => {
+            setDialog(false);
+            void refresh();
+          }}
+        />
+      )}
+
+      {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+    </div>
+  );
 }
 
 function Login({ onLogin }: { onLogin: (session: { token: string; user: User }) => void }) {
-  const [email, setEmail] = useState(""); const [password, setPassword] = useState(""); const [error, setError] = useState(""); const [submitting, setSubmitting] = useState(false);
-  async function submit(event: FormEvent) { event.preventDefault(); setError(""); setSubmitting(true); try { const response = await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) }); const body = await response.json(); if (!response.ok) throw new Error(body.error || "Unable to sign in."); onLogin(body); } catch (reason) { setError(reason instanceof Error ? reason.message : "Unable to reach the server."); } finally { setSubmitting(false); } }
-  return <main className="login-page"><div className="login-brand"><div className="brand-mark"><Waves size={18} /></div><div><strong>airgrid</strong><span>MASTER CONTROL</span></div></div><section className="login-box"><div className="login-icon"><ShieldCheck size={22} /></div><h1>Sign in to your fleet</h1><p>Access station monitoring and operational data.</p><form onSubmit={(event) => void submit(event)}><label>Email address<input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com" required /></label><label>Password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" required /></label>{error && <div className="form-error" role="alert">{error}</div>}<button className="button button-primary login-submit" disabled={submitting}>{submitting ? "Signing in…" : "Sign in"}<ArrowRight size={16} /></button></form><div className="login-security"><ShieldCheck size={14} />Protected by role-based access</div></section><div className="login-footer">Industrial air quality monitoring · Secure access</div></main>;
-}
-function Metric({ label, value, icon, note, tone = "neutral" }: { label: string; value: string | number; icon: ReactNode; note: string; tone?: string }) { return <article className="metric"><div className="metric-head"><span>{label}</span><i className={`metric-icon tone-${tone}`}>{icon}</i></div><strong>{value}</strong><span className="metric-note">{note}</span></article>; }
-function StationRow({ station, onClick }: { station: Station; onClick: () => void }) {
-  const stateTone = station.operationalState === "Online" ? "green" : station.operationalState === "Offline" ? "red" : station.operationalState === "Maintenance" ? "amber" : "gray";
-  const serialTone = station.serialState === "connected" ? "green" : station.serialState === "disconnected" ? "red" : station.serialState === "connecting" ? "amber" : "gray";
-  return <tr onClick={onClick} tabIndex={0} onKeyDown={(event) => event.key === "Enter" && onClick()}><td><div className="station-name"><span className="station-icon"><Factory size={15} /></span><span><strong>{station.name}</strong><small>{station.stationId}</small></span></div></td><td>{station.site || "—"}</td><td><StatePill label={station.operationalState || "Unknown"} tone={stateTone} /></td><td><StatePill label={station.serialState || "Unknown"} tone={serialTone} /></td><td>{station.lastTelemetryAt ? formatRelative(station.lastTelemetryAt) : <span className="muted">No readings</span>}</td><td><Freshness value={station.dataFreshness} /></td><td><button className="row-more" aria-label={`Open ${station.name}`}><MoreHorizontal size={17} /></button></td></tr>;
-}
-function StatePill({ label, tone }: { label: string; tone: string }) { return <span className={`state-pill state-${tone}`}><i />{label}</span>; }
-function Freshness({ value }: { value?: string }) { const tone = value === "fresh" ? "green" : value === "stale" ? "amber" : "gray"; const label = value === "fresh" ? "Fresh" : value === "stale" ? "Stale" : "No data"; return <span className={`freshness fresh-${tone}`}><span />{label}</span>; }
-function formatRelative(value: string) { const delta = Math.max(0, Date.now() - new Date(value).getTime()); if (delta < 60000) return "Just now"; if (delta < 3600000) return `${Math.floor(delta / 60000)} min ago`; if (delta < 86400000) return `${Math.floor(delta / 3600000)} hr ago`; return new Date(value).toLocaleDateString([], { month: "short", day: "numeric" }); }
-function exportCsv(stations: Station[]) { const rows = [["Station ID", "Name", "Facility", "Last telemetry", "Data freshness"], ...stations.map((station) => [station.stationId, station.name, station.site || "", station.lastTelemetryAt || "", station.dataFreshness || "no-data"])]; const csv = rows.map((row) => row.map((value) => { const raw = String(value); const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw; return `"${safe.replace(/"/g, '""')}"`; }).join(",")).join("\r\n"); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "station-fleet.csv"; a.click(); URL.revokeObjectURL(a.href); }
-type ApiCall = (path: string, init?: RequestInit) => Promise<any>;
-type Reading = { eventId: string; sequence: number; capturedAt: string; receivedAt: string; readings: NonNullable<Station["readings"]> };
-function csvCell(value: string | number) { const raw = String(value); const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw; return `"${safe.replace(/"/g, '""')}"`; }
-function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) { const csv = [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n"); const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); const a = document.createElement("a"); a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url); }
-function StationDetail({ api, station, readings, onBack }: { api: ApiCall; station: Station; readings?: Station["readings"]; onBack: () => void }) { const cloudTone = station.operationalState === "Online" ? "green" : station.operationalState === "Offline" ? "red" : station.operationalState === "Maintenance" ? "amber" : "gray"; const serialTone = station.serialState === "connected" ? "green" : station.serialState === "disconnected" ? "red" : station.serialState === "connecting" ? "amber" : "gray"; return <><button className="back-link" onClick={onBack}><ChevronLeft size={16} />Back to fleet overview</button><div className="page-heading detail-heading"><div><h1>{station.name}</h1><p>{station.site || "Facility not set"} <span className="dot-separator">·</span> {station.stationId}</p></div><div className="heading-actions"><Freshness value={station.dataFreshness} /><button className="button button-secondary"><MoreHorizontal size={16} />Station actions</button></div></div><div className="detail-status"><span>Cloud state <StatePill label={station.operationalState || "Unknown"} tone={cloudTone} /></span><span>Serial sensor <StatePill label={station.serialState || "Unknown"} tone={serialTone} /></span><span>Last status received {station.lastStatusReceivedAt ? formatRelative(station.lastStatusReceivedAt) : "not received"}</span><span>Last telemetry {station.lastTelemetryAt ? formatRelative(station.lastTelemetryAt) : "not received"}</span></div><div className="sensor-grid"><Sensor label="Gas reading" value={readings?.gas} unit="calibration unit pending" icon={<Waves size={17} />} /><Sensor label="Baseline" value={readings?.baseline} unit="sensor units" icon={<Activity size={17} />} /><Sensor label="Temperature" value={readings?.temperature} unit="°C" icon={<Gauge size={17} />} /><Sensor label="Humidity" value={readings?.humidity} unit="%" icon={<Activity size={17} />} /><Sensor label="Air quality" value={readings?.quality} unit="Edge category" icon={<Waves size={17} />} /><Sensor label="Relay state" value={readings?.relay === undefined ? undefined : readings.relay ? "On" : "Off"} unit="Telemetry only" icon={<SlidersHorizontal size={17} />} /></div><div className="detail-grid"><HistoryPanel api={api} stationId={station.stationId} /><section className="stations-panel metadata-panel"><div className="panel-head"><div><h2>Station configuration</h2><p>Registry details</p></div></div><dl><div><dt>Station ID</dt><dd>{station.stationId}</dd></div><div><dt>Facility</dt><dd>{station.site || "Not configured"}</dd></div><div><dt>Coordinates</dt><dd>{station.location ? `${station.location.latitude}, ${station.location.longitude}` : "Not configured"}</dd></div><div><dt>Edge app</dt><dd>{station.edgeAppVersion || "Unknown"}</dd></div><div><dt>Last Edge reading</dt><dd>{station.edgeLastReadingAt ? formatRelative(station.edgeLastReadingAt) : "Not reported"}</dd></div><div><dt>Data freshness</dt><dd><Freshness value={station.dataFreshness} /></dd></div></dl><p className="unit-note">The Edge protocol preserves gas values; physical units/calibration are not defined by its shared schema.</p></section></div></>; }
-function HistoryPanel({ api, stationId }: { api: ApiCall; stationId: string }) { const [items, setItems] = useState<Reading[]>([]); const [from, setFrom] = useState(""); const [to, setTo] = useState(""); const [loading, setLoading] = useState(true); const [error, setError] = useState(""); const [query, setQuery] = useState(""); const [page, setPage] = useState(1); const limit = 20;
-  const load = useCallback(async (pageToLoad = 1) => { setLoading(true); setError(""); const params = new URLSearchParams({ page: String(pageToLoad), limit: String(limit) }); if (query) { params.set("from", `${query.split("|")[0]}T00:00:00.000Z`); params.set("to", `${query.split("|")[1]}T23:59:59.999Z`); } try { const response = await api(`/api/stations/${encodeURIComponent(stationId)}/readings?${params}`); setItems(response.items || []); setPage(pageToLoad); } catch (reason) { setError(reason instanceof Error ? reason.message : "Unable to load telemetry history."); } finally { setLoading(false); } }, [api, limit, query, stationId]);
-  useEffect(() => { void load(1); }, [load]);
-  function applyRange() { if (from && to && from > to) { setError("The end date must be on or after the start date."); return; } setQuery(from && to ? `${from}|${to}` : ""); }
-  return <section className="stations-panel history-panel"><div className="panel-head"><div><h2>Telemetry history</h2><p>Captured event time and central receipt time · UTC</p></div><button className="button button-secondary" disabled={!items.length} onClick={() => downloadCsv(`${stationId}-telemetry.csv`, ["Event ID", "Sequence", "Captured at UTC", "Received at UTC", "Gas", "Baseline", "Temperature °C", "Humidity %", "Quality", "Relay"], items.map((item) => [item.eventId, item.sequence, item.capturedAt, item.receivedAt, item.readings.gas, item.readings.baseline, item.readings.temperature, item.readings.humidity, item.readings.quality, item.readings.relay]))}><Download size={15} />Export CSV</button></div><div className="history-filters"><label>From<input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label><label>To<input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label><button className="button button-secondary" onClick={applyRange}>Apply range</button><button className="button button-secondary" onClick={() => { setFrom(""); setTo(""); setQuery(""); }}>Clear</button></div>{error && <div className="form-error history-error">{error}</div>}{loading ? <div className="history-empty"><Clock3 size={18} /><span>Loading saved readings…</span></div> : items.length ? <><div className="table-scroll"><table><thead><tr><th>CAPTURED AT (UTC)</th><th>RECEIVED AT (UTC)</th><th>EVENT ID</th><th>GAS*</th><th>TEMP °C</th><th>HUMIDITY %</th><th>QUALITY</th></tr></thead><tbody>{items.map((item) => <tr key={item.eventId}><td>{new Date(item.capturedAt).toLocaleString([], { timeZone: "UTC" })}</td><td>{new Date(item.receivedAt).toLocaleString([], { timeZone: "UTC" })}</td><td>{item.eventId}</td><td>{item.readings.gas}</td><td>{item.readings.temperature}</td><td>{item.readings.humidity}</td><td>{item.readings.quality}</td></tr>)}</tbody></table></div><div className="table-foot"><span>Page {page} · {items.length} events</span><div><button aria-label="Previous page" disabled={page <= 1} onClick={() => void load(page - 1)}><ChevronLeft size={16} /></button><button className="current-page">{page}</button><button aria-label="Next page" disabled={items.length < limit} onClick={() => void load(page + 1)}><ChevronRight size={16} /></button></div></div></> : <div className="history-empty"><Clock3 size={19} /><strong>No telemetry for this range</strong><span>Only persisted station events appear here.</span></div>}<p className="unit-note">* Gas unit is awaiting verification against the Edge sensor calibration.</p></section>; }
-function Sensor({ label, value, unit, icon }: { label: string; value?: string | number; unit: string; icon: ReactNode }) { return <div className="sensor"><div className="sensor-head"><span>{label}</span><i>{icon}</i></div><strong>{value ?? "—"}</strong><span>{unit}</span></div>; }
-function MapPage({ stations, onSelect }: { stations: Station[]; onSelect: (station: Station) => void }) { const located = stations.filter((station) => station.location && Number.isFinite(station.location.latitude) && Number.isFinite(station.location.longitude)); const lats = located.map((station) => station.location!.latitude); const lons = located.map((station) => station.location!.longitude); const minLat = Math.min(...lats), maxLat = Math.max(...lats), minLon = Math.min(...lons), maxLon = Math.max(...lons); return <><div className="page-heading"><div><h1>Station map</h1><p>Only administrator-configured station coordinates appear here.</p></div></div><div className="map-panel"><div className="map-toolbar"><span><LocateFixed size={16} />{located.length} located stations</span><span>Illustrative coordinate plot; no map tiles configured</span></div>{located.length ? <div className="map-canvas"><div className="map-grid" />{located.map((station) => { const lonRange = maxLon - minLon || 1; const latRange = maxLat - minLat || 1; const x = 12 + ((station.location!.longitude - minLon) / lonRange) * 76; const y = 84 - ((station.location!.latitude - minLat) / latRange) * 68; return <button key={station.stationId} className="map-marker" style={{ left: `${x}%`, top: `${y}%` }} onClick={() => onSelect(station)} title={`${station.name} · ${station.stationId}`}><i /><span>{station.name}</span></button>; })}<div className="map-coordinate-note">Coordinate plot</div></div> : <div className="map-empty"><div className="map-empty-visual"><div><LocateFixed size={22} /></div><span /><span /><span /></div><h2>No station locations configured</h2><p>Stations appear here after an administrator adds verified latitude and longitude values.</p></div>}</div></>; }
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
-function AnalyticsPage({ range, setRange, data, stations }: { range: string; setRange: (value: string) => void; data: { time: string; gas: number; temperature: number }[]; stations: Station[] }) { return <><div className="page-heading"><div><h1>Fleet analytics</h1><p>Compare reported readings and data coverage across stations.</p></div><label className="filter-select range-select"><Filter size={15} /><select value={range} onChange={(event) => setRange(event.target.value)}><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option></select></label></div><div className="analytics-kpis"><Metric label="Reporting stations" value={stations.filter((s) => s.readings).length} icon={<Factory size={17} />} note="With a saved latest reading" /><Metric label="Data availability" value={stations.length ? `${Math.round(stations.filter((s) => s.dataFreshness === "fresh").length / stations.length * 100)}%` : "—"} icon={<Activity size={17} />} note="Fresh telemetry at this time" tone="green" /></div><section className="chart-panel analytics-chart"><div className="panel-head"><div><h2>Average gas readings</h2><p>Computed from persisted telemetry events · physical units are unspecified by the Edge schema</p></div><span className="chart-legend"><i />Fleet average</span></div>{data.length ? <div className="large-chart"><ResponsiveContainer width="100%" height="100%"><AreaChart data={data}><CartesianGrid stroke="#e9edf0" vertical={false} /><XAxis dataKey="time" tickLine={false} axisLine={false} /><YAxis tickLine={false} axisLine={false} /><Tooltip /><Area dataKey="gas" type="monotone" stroke="#167c73" fill="#167c7318" /></AreaChart></ResponsiveContainer></div> : <div className="chart-empty"><div className="chart-empty-icon"><Activity size={20} /></div><strong>No saved readings for this range</strong><span>Analytics will populate as valid station telemetry is stored.</span></div>}</section><section className="stations-panel"><div className="panel-head"><div><h2>Reporting coverage</h2><p>Freshness and latest readings by station</p></div></div><div className="coverage-list">{stations.length ? stations.map((s) => <div key={s.stationId}><span>{s.name}<small>{s.stationId}</small></span><Freshness value={s.dataFreshness} /><span>{s.lastTelemetryAt ? formatRelative(s.lastTelemetryAt) : "No readings"}</span></div>) : <div className="simple-empty">No registered stations to compare.</div>}</div></section></>; }
-function AlertsPage({ alerts, api, refresh }: { alerts: Record<string, unknown>[]; api: (path: string, init?: RequestInit) => Promise<any>; refresh: () => Promise<void> }) { const [note, setNote] = useState(""); const [selectedAlert, setSelectedAlert] = useState(""); const [busy, setBusy] = useState(false); async function update(id: string, status: "acknowledged" | "resolved") { setBusy(true); try { await api(`/api/alerts/${id}`, { method: "PATCH", body: JSON.stringify({ status, note }) }); setNote(""); setSelectedAlert(""); await refresh(); } catch { /* global API notice is set by caller */ } finally { setBusy(false); } } return <><div className="page-heading"><div><h1>Alert center</h1><p>Review operational and air quality events from registered stations.</p></div></div><section className="stations-panel alerts-panel"><div className="panel-head"><div><h2>Open alerts</h2><p>{alerts.length} awaiting review</p></div></div>{alerts.length ? <div className="alert-list">{alerts.map((alert, index) => { const id = String(alert._id || index); return <article key={id} className="alert-item"><div className="alert-symbol"><AlertTriangle size={18} /></div><div className="alert-copy"><strong>{String(alert.title || alert.ruleName || "Operational alert")}</strong><span>{String(alert.stationName || alert.stationId || "Station unavailable")} · {alert.createdAt ? formatRelative(String(alert.createdAt)) : "Time unavailable"}</span><p>{String(alert.message || "Review the station event and record an investigation note.")}</p>{selectedAlert === id && <div className="alert-note"><textarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="Add an investigation note (optional)" /><div><button className="button button-secondary" onClick={() => setSelectedAlert("")}>Cancel</button><button disabled={busy} className="button button-primary" onClick={() => void update(id, "acknowledged")}>Acknowledge</button><button disabled={busy} className="button button-primary" onClick={() => void update(id, "resolved")}>Resolve</button></div></div>}</div><button className="button button-secondary" onClick={() => setSelectedAlert(selectedAlert === id ? "" : id)}>Investigate</button></article>; })}</div> : <div className="simple-empty alert-empty"><div className="alert-clear"><ShieldCheck size={20} /></div><strong>No open alerts</strong><span>There are no active events requiring review.</span></div>}</section></>; }
-function AdminPage({ user }: { user: User }) { return <><div className="page-heading"><div><h1>Administration</h1><p>Account access and fleet configuration.</p></div></div><div className="admin-grid"><section className="stations-panel admin-card"><div className="admin-card-icon"><ShieldCheck size={19} /></div><h2>Your access</h2><p>Permissions are enforced by the server for every protected action.</p><dl><div><dt>Name</dt><dd>{user.name}</dd></div><div><dt>Email</dt><dd>{user.email}</dd></div><div><dt>Role</dt><dd><span className="role-pill">{user.role}</span></dd></div></dl></section><section className="stations-panel admin-card"><div className="admin-card-icon"><Command size={19} /></div><h2>System configuration</h2><p>Service health, broker connection and expected reporting interval.</p><p className="admin-note">Environment-managed settings stay on the server. Configure MongoDB Atlas and MQTT TLS credentials in the environment before deployment.</p></section></div><section className="stations-panel admin-note-panel"><h2>Audit trail</h2><p>Authentication and privileged changes are recorded by the API. Connect an audit viewer to the protected audit endpoint as a follow-up.</p></section></>; }
-function StationDialog({ api, onClose, onSaved }: { api: (path: string, init?: RequestInit) => Promise<any>; onClose: () => void; onSaved: () => void }) { const [form, setForm] = useState({ stationId: "", name: "", site: "", latitude: "", longitude: "", timezone: "UTC" }); const [error, setError] = useState(""); const [busy, setBusy] = useState(false); async function save(event: FormEvent) { event.preventDefault(); setBusy(true); setError(""); try { await api("/api/stations", { method: "POST", body: JSON.stringify({ stationId: form.stationId, name: form.name, site: form.site, timezone: form.timezone, ...(form.latitude && form.longitude ? { latitude: Number(form.latitude), longitude: Number(form.longitude) } : {}) }) }); onSaved(); } catch (reason) { setError(reason instanceof Error ? reason.message : "Unable to register station."); } finally { setBusy(false); } } return <div className="dialog-backdrop" onClick={onClose}><section className="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" onClick={(event) => event.stopPropagation()}><div className="dialog-head"><div><h2 id="dialog-title">Register station</h2><p>Add a station to the central fleet registry.</p></div><button className="icon-btn" onClick={onClose} aria-label="Close"><X size={18} /></button></div><form onSubmit={(event) => void save(event)}><label>Station ID<input required value={form.stationId} onChange={(e) => setForm({ ...form, stationId: e.target.value })} placeholder="PLANT001" /></label><label>Station name<input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="North production hall" /></label><label>Facility or site<input required value={form.site} onChange={(e) => setForm({ ...form, site: e.target.value })} placeholder="North campus" /></label><div className="form-two"><label>Latitude<input type="number" step="any" value={form.latitude} onChange={(e) => setForm({ ...form, latitude: e.target.value })} placeholder="Optional" /></label><label>Longitude<input type="number" step="any" value={form.longitude} onChange={(e) => setForm({ ...form, longitude: e.target.value })} placeholder="Optional" /></label></div><label>Display timezone<input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} /></label>{error && <div className="form-error">{error}</div>}<div className="dialog-actions"><button type="button" className="button button-secondary" onClick={onClose}>Cancel</button><button disabled={busy} className="button button-primary">{busy ? "Saving…" : "Register station"}</button></div></form></section></div>; }
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    setSubmitting(true);
+    try {
+      const response = await fetch(`${API}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Unable to sign in.");
+      onLogin(body);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to reach the server.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <main className="login-page">
+      <div className="login-brand">
+        <div className="brand-mark">
+          <Waves size={20} strokeWidth={2.4} />
+        </div>
+        <div>
+          <strong>airgrid</strong>
+          <span>MASTER CONTROL</span>
+        </div>
+      </div>
+
+      <section className="login-box">
+        <div className="login-icon">
+          <ShieldCheck size={22} />
+        </div>
+        <h1>Sign in to your fleet</h1>
+        <p>Access live station telemetry, maps, and operational alerts.</p>
+        <form onSubmit={(event) => void submit(event)}>
+          <label>
+            Email address
+            <input
+              type="email"
+              autoComplete="username"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="you@company.com"
+              required
+            />
+          </label>
+          <label>
+            Password
+            <div className="password-field">
+              <input
+                type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Enter your password"
+                required
+              />
+              <button
+                type="button"
+                className="icon-btn password-toggle"
+                onClick={() => setShowPassword((value) => !value)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+          </label>
+          {error && (
+            <div className="form-error" role="alert">
+              {error}
+            </div>
+          )}
+          <button className="button button-primary login-submit" disabled={submitting}>
+            <span>{submitting ? "Signing in…" : "Sign in"}</span>
+            <ArrowRight size={16} />
+          </button>
+        </form>
+        <div className="login-security">
+          <ShieldCheck size={14} />
+          Protected by role-based access control
+        </div>
+      </section>
+
+      <div className="login-footer">Industrial air quality monitoring · Central control plane</div>
+    </main>
+  );
+}
 
 export default App;
