@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "eventId": "edge-fixture-event-0001",
+  "stationId": "PLANT001",
+  "sequence": 10521,
+  "capturedAt": "2026-12-07T07:10:00.000Z",
+  "readings": {
+    "gas": 170,
+    "baseline": 140,
+    "temperature": 26.7,
+    "humidity": 51,
+    "quality": "Moderate",
+    "relay": 0
+  }
+}

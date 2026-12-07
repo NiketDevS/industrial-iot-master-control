@@ -1,0 +1,42 @@
+AIRGRID REPORT — EVIDENCE AND PLACEHOLDERS CHECKLIST
+
+Please complete or verify before academic submission:
+
+IDENTITY AND APPROVALS
+[ ] Verify course code/semester and academic session.
+[ ] Confirm Praveen Kumar's roll number (524110052) against official record.
+[ ] Confirm current Head of Department name/designation.
+[ ] Enter submission date/place and obtain required signatures.
+[ ] Confirm team contributions and personalize acknowledgements.
+
+HARDWARE AND CALIBRATION
+[ ] Confirm final firmware is the sketch supplied in this conversation.
+[ ] Identify the exact MQ-135 module, divider topology, output node and actual RL.
+[ ] Verify ADC reference/supply voltage and safe HC-05 logic-level interface.
+[ ] Record baseline ADC and the temperature/humidity conditions at baseline.
+[ ] Document sensor warm-up and calibration method; validate or qualify correction model.
+[ ] Confirm whether relay, pump, tank, tubing and nozzle were physically connected/tested.
+[ ] Provide clear photos of complete prototype and sensor/relay wiring.
+
+TESTS AND RESULTS
+[ ] Provide repeated raw ADC logs and controlled response/recovery observations.
+[ ] Verify DHT valid and invalid/fallback behavior with serial captures.
+[ ] Check averaging and proxy behavior, including JSON behavior for invalid ADC/NAN.
+[ ] Record quality boundary tests at 100, 200, 300 and above 300.
+[ ] Record relay ON at >=190, OFF at <=170, and retained state between thresholds.
+[ ] Provide USB serial JSON capture; provide HC-05 capture if tested.
+[ ] Record backend validation, SQLite persistence, Socket.IO update and reconnect tests.
+[ ] Add actual results only; do not claim AQI, ppm, latency, accuracy, water savings or dust reduction without measurements.
+
+APPLICATION EVIDENCE
+[ ] Capture running Station Edge dashboard and live readings.
+[ ] Capture history/logs page if implemented.
+[ ] Provide backend receipt/database evidence.
+[ ] Mobile app code was not located in inspected files; provide source/screenshots or state clearly that it is not implemented.
+[ ] Confirm if/how the separate central master-control system is integrated and deployed.
+
+REPORT FINISHING
+[ ] Replace screenshot/diagram panels with genuine evidence, or remove/label planned features.
+[ ] Verify every technical reference and apply institutional citation requirements.
+[ ] Update the Word table of contents and any figure/table lists after final edits.
+[ ] Review all page breaks, tables, captions, and signatures before submission.

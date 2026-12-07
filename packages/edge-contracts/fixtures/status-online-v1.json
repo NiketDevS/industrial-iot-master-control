@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "stationId": "PLANT001",
+  "timestamp": "2026-12-07T07:10:00.000Z",
+  "appVersion": "2.0.0",
+  "serialState": "connected",
+  "operationalState": "Online",
+  "lastReadingAt": "2026-12-07T07:09:58.000Z"
+}

@@ -1,0 +1,20 @@
+{
+  "name": "industrial-iot-master-control",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "predev": "npm run build:contracts",
+    "dev": "concurrently -k -n api,web -c cyan,green \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "tsx watch apps/api/src/index.ts",
+    "dev:web": "vite apps/web --config apps/web/vite.config.ts --host 0.0.0.0",
+    "build:contracts": "npm run build --workspace @master/edge-contracts",
+    "build": "npm run build:contracts && npm run build --workspace @master/web && npm run build --workspace @master/api",
+    "start": "node apps/api/dist/index.js",
+    "admin:reset-password": "tsx apps/api/src/scripts/resetBootstrapAdmin.ts",
+    "pretypecheck": "npm run build:contracts",
+    "typecheck": "npm run typecheck --workspace @master/edge-contracts && npm run typecheck --workspace @master/api && npm run typecheck --workspace @master/web"
+  },
+  "devDependencies": { "concurrently": "^9.2.1", "tsx": "^4.20.6", "typescript": "^5.9.3" }
+}
