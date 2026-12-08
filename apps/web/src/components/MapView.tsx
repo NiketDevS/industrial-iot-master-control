@@ -111,9 +111,17 @@ export function MapPage({
   >(new Map());
   const hasInitialFitRef = useRef(false);
   const closeTimer = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = activeId;
 
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+
+  const prefersReducedMotion = useCallback(
+    () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    []
+  );
 
   const located = useMemo(
     () =>
@@ -184,27 +192,35 @@ export function MapPage({
     [cancelClose]
   );
 
-  const fitStationsInView = useCallback((list: Station[], animate = true) => {
-    const map = mapRef.current;
-    const first = list[0];
-    if (!map || !first?.location) return;
-    if (list.length === 1) {
-      map.setView([first.location.latitude, first.location.longitude], 14, { animate });
-      return;
-    }
-    const latLngs = list.map((s) => [s.location!.latitude, s.location!.longitude] as [number, number]);
-    map.fitBounds(L.latLngBounds(latLngs), { padding: [70, 70], maxZoom: 15, animate });
-  }, []);
+  const fitStationsInView = useCallback(
+    (list: Station[], animate = true) => {
+      const map = mapRef.current;
+      const first = list[0];
+      if (!map || !first?.location) return;
+      const shouldAnimate = animate && !prefersReducedMotion();
+      if (list.length === 1) {
+        map.setView([first.location.latitude, first.location.longitude], 14, { animate: shouldAnimate });
+        return;
+      }
+      const latLngs = list.map((s) => [s.location!.latitude, s.location!.longitude] as [number, number]);
+      map.fitBounds(L.latLngBounds(latLngs), { padding: [70, 70], maxZoom: 15, animate: shouldAnimate });
+    },
+    [prefersReducedMotion]
+  );
 
   const flyToStation = useCallback(
     (station: Station) => {
       const map = mapRef.current;
       if (!map || !station.location) return;
       const targetZoom = Math.max(map.getZoom(), 14);
-      map.flyTo([station.location.latitude, station.location.longitude], targetZoom, { duration: 0.45 });
+      if (prefersReducedMotion()) {
+        map.setView([station.location.latitude, station.location.longitude], targetZoom, { animate: false });
+      } else {
+        map.flyTo([station.location.latitude, station.location.longitude], targetZoom, { duration: 0.45 });
+      }
       openTooltip(station.stationId);
     },
-    [openTooltip]
+    [openTooltip, prefersReducedMotion]
   );
 
   const activeStation = useMemo(
@@ -299,6 +315,7 @@ export function MapPage({
 
     map.on("zoomend", () => setZoomLevel(map.getZoom()));
     map.on("dragstart", () => setActiveId(null));
+    map.on("click", () => setActiveId(null));
 
     return () => {
       markerMapRef.current.clear();
@@ -334,16 +351,26 @@ export function MapPage({
     tileLayerRef.current = layer;
   }, [mapStyle, located.length]);
 
-  // Keep tooltip anchored while map moves/zooms
+  // Keep tooltip anchored while map moves/zooms (RAF-throttled)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const handleMove = () => updatePosition();
+    const handleMove = () => {
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        updatePosition();
+      });
+    };
     map.on("move", handleMove);
     map.on("zoom", handleMove);
     return () => {
       map.off("move", handleMove);
       map.off("zoom", handleMove);
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
     };
   }, [updatePosition]);
 
@@ -389,6 +416,11 @@ export function MapPage({
           scheduleClose(station.stationId);
         });
         button.addEventListener("click", () => {
+          const isCoarse = window.matchMedia("(pointer: coarse)").matches;
+          if (isCoarse && activeIdRef.current !== station.stationId) {
+            openTooltip(station.stationId);
+            return;
+          }
           const latest = markerMapRef.current.get(station.stationId)?.station || station;
           onSelectRef.current(latest);
         });
@@ -457,8 +489,8 @@ export function MapPage({
         <div>
           <h1>Station map</h1>
           <p>
-            Interactive geographical map of stations with administrator-configured coordinates. Hover any marker to
-            inspect live telemetry.
+            Interactive geographical map of stations with administrator-configured coordinates. Hover, focus, or tap a
+            marker to inspect live telemetry.
           </p>
         </div>
         {located.length > 0 && (
@@ -466,14 +498,16 @@ export function MapPage({
             <div className="segmented map-style-switch" role="group" aria-label="Map background style">
               <button
                 type="button"
+                aria-pressed={mapStyle === "light"}
                 className={mapStyle === "light" ? "selected" : ""}
                 onClick={() => setMapStyle("light")}
               >
-                <Layers size={13} />
+                <Layers size={13} aria-hidden="true" />
                 Light map
               </button>
               <button
                 type="button"
+                aria-pressed={mapStyle === "street"}
                 className={mapStyle === "street" ? "selected" : ""}
                 onClick={() => setMapStyle("street")}
               >
@@ -481,6 +515,7 @@ export function MapPage({
               </button>
               <button
                 type="button"
+                aria-pressed={mapStyle === "satellite"}
                 className={mapStyle === "satellite" ? "selected" : ""}
                 onClick={() => setMapStyle("satellite")}
               >
@@ -490,6 +525,7 @@ export function MapPage({
             <div className="segmented map-filter-group" role="group" aria-label="Filter plotted stations">
               <button
                 type="button"
+                aria-pressed={mapFilter === "all"}
                 className={mapFilter === "all" ? "selected" : ""}
                 onClick={() => setMapFilter("all")}
               >
@@ -497,6 +533,7 @@ export function MapPage({
               </button>
               <button
                 type="button"
+                aria-pressed={mapFilter === "online"}
                 className={mapFilter === "online" ? "selected" : ""}
                 onClick={() => setMapFilter("online")}
               >
@@ -504,6 +541,7 @@ export function MapPage({
               </button>
               <button
                 type="button"
+                aria-pressed={mapFilter === "attention"}
                 className={mapFilter === "attention" ? "selected" : ""}
                 onClick={() => setMapFilter("attention")}
               >
@@ -707,7 +745,7 @@ export function MapPage({
                       </dl>
 
                       <div className="map-tip-foot">
-                        <span>Click marker to inspect</span>
+                        <span>Open full telemetry</span>
                         <button
                           type="button"
                           className="text-link"
@@ -771,3 +809,5 @@ export function MapPage({
     </>
   );
 }
+
+export default MapPage;

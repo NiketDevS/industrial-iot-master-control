@@ -7,16 +7,15 @@ import {
   Clock3,
   Copy,
   Download,
-  Factory,
   Gauge,
   MapPin,
   MoreHorizontal,
   RefreshCw,
   SlidersHorizontal,
   Waves,
-  X,
 } from "lucide-react";
 import { Freshness, Sensor, StatePill } from "./Badges";
+import { ModalDialog } from "./Dialog";
 import {
   downloadCsv,
   formatRelative,
@@ -26,72 +25,6 @@ import {
   type Reading,
   type Station,
 } from "../types";
-
-export function StationRow({ station, onClick }: { station: Station; onClick: () => void }) {
-  const { cloudTone, serialTone, qualityTone } = getStationTones(station);
-  const readings = station.readings;
-  return (
-    <tr
-      onClick={onClick}
-      tabIndex={0}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onClick();
-        }
-      }}
-    >
-      <td>
-        <div className="station-name">
-          <span className="station-icon">
-            <Factory size={16} />
-          </span>
-          <span>
-            <strong>{station.name}</strong>
-            <small>{station.stationId}</small>
-          </span>
-        </div>
-      </td>
-      <td>{station.site || <span className="muted">Not set</span>}</td>
-      <td>
-        <StatePill label={station.operationalState || "Unknown"} tone={cloudTone} />
-      </td>
-      <td>
-        <StatePill label={station.serialState || "Unknown"} tone={serialTone} />
-      </td>
-      <td>
-        {readings ? (
-          <div className="row-telemetry">
-            <span className="row-metric">
-              Gas <strong>{readings.gas}</strong>
-            </span>
-            <span className="row-metric">{readings.temperature} °C</span>
-            <span className={`quality-chip quality-chip-${qualityTone}`}>{readings.quality}</span>
-          </div>
-        ) : (
-          <span className="muted">No telemetry</span>
-        )}
-      </td>
-      <td>{station.lastTelemetryAt ? formatRelative(station.lastTelemetryAt) : <span className="muted">No readings</span>}</td>
-      <td>
-        <Freshness value={station.dataFreshness} />
-      </td>
-      <td>
-        <button
-          type="button"
-          className="row-more"
-          aria-label={`Open ${station.name}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            onClick();
-          }}
-        >
-          <ChevronRight size={16} />
-        </button>
-      </td>
-    </tr>
-  );
-}
 
 export function StationDetail({
   api,
@@ -112,14 +45,21 @@ export function StationDetail({
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const menuListRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!menuOpen) return;
+    const firstItem = menuListRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+    firstItem?.focus();
     const onPointerDown = (event: MouseEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMenuOpen(false);
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+        menuButtonRef.current?.focus();
+      }
     };
     window.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKey);
@@ -128,6 +68,25 @@ export function StationDetail({
       window.removeEventListener("keydown", onKey);
     };
   }, [menuOpen]);
+
+  function handleMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    const items = Array.from(menuListRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') || []);
+    if (!items.length) return;
+    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(currentIndex + 1) % items.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  }
 
   async function copyStationId() {
     try {
@@ -158,8 +117,10 @@ export function StationDetail({
           <Freshness value={station.dataFreshness} />
           <div className="action-menu-wrap" ref={menuRef}>
             <button
+              ref={menuButtonRef}
               type="button"
               className="button button-secondary"
+              aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen((open) => !open)}
             >
@@ -167,7 +128,7 @@ export function StationDetail({
               Station actions
             </button>
             {menuOpen && (
-              <div className="action-menu" role="menu">
+              <div className="action-menu" role="menu" ref={menuListRef} onKeyDown={handleMenuKeyDown}>
                 <button
                   type="button"
                   role="menuitem"
@@ -387,11 +348,11 @@ function HistoryPanel({ api, stationId }: { api: ApiCall; stationId: string }) {
       <div className="history-filters">
         <label>
           From
-          <input type="date" value={from} onChange={(event) => setFrom(event.target.value)} />
+          <input type="date" aria-label="From date" value={from} onChange={(event) => setFrom(event.target.value)} />
         </label>
         <label>
           To
-          <input type="date" value={to} onChange={(event) => setTo(event.target.value)} />
+          <input type="date" aria-label="To date" value={to} onChange={(event) => setTo(event.target.value)} />
         </label>
         <button type="button" className="button button-secondary" onClick={applyRange}>
           Apply range
@@ -442,16 +403,28 @@ function HistoryPanel({ api, stationId }: { api: ApiCall; stationId: string }) {
                         : "red";
                   return (
                     <tr key={item.eventId} className="static-row">
-                      <td className="mono-cell">{formatUtcTimestamp(item.capturedAt)}</td>
-                      <td className="mono-cell">{formatUtcTimestamp(item.receivedAt)}</td>
-                      <td className="mono-cell">{item.eventId}</td>
-                      <td className="num-cell">{item.readings.gas}</td>
-                      <td className="num-cell">{item.readings.temperature}</td>
-                      <td className="num-cell">{item.readings.humidity}%</td>
-                      <td>
+                      <td className="mono-cell" data-label="Captured (UTC)">
+                        {formatUtcTimestamp(item.capturedAt)}
+                      </td>
+                      <td className="mono-cell" data-label="Received (UTC)">
+                        {formatUtcTimestamp(item.receivedAt)}
+                      </td>
+                      <td className="mono-cell" data-label="Event ID">
+                        {item.eventId}
+                      </td>
+                      <td className="num-cell" data-label="Gas">
+                        {item.readings.gas}
+                      </td>
+                      <td className="num-cell" data-label="Temp °C">
+                        {item.readings.temperature}
+                      </td>
+                      <td className="num-cell" data-label="Humidity">
+                        {item.readings.humidity}%
+                      </td>
+                      <td data-label="Quality">
                         <span className={`quality-chip quality-chip-${qTone}`}>{item.readings.quality}</span>
                       </td>
-                      <td>{item.readings.relay ? "On" : "Off"}</td>
+                      <td data-label="Relay">{item.readings.relay ? "On" : "Off"}</td>
                     </tr>
                   );
                 })}
@@ -471,9 +444,9 @@ function HistoryPanel({ api, stationId }: { api: ApiCall; stationId: string }) {
               >
                 <ChevronLeft size={16} />
               </button>
-              <button type="button" className="current-page">
+              <span className="current-page" aria-current="page">
                 {page}
-              </button>
+              </span>
               <button
                 type="button"
                 aria-label="Next page"
@@ -547,94 +520,86 @@ export function StationDialog({
   }
 
   return (
-    <div className="dialog-backdrop" onClick={onClose}>
-      <section
-        className="dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="dialog-title"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="dialog-head">
-          <div>
-            <h2 id="dialog-title">Register station</h2>
-            <p>Add an autonomous station to the central fleet registry.</p>
+    <ModalDialog
+      titleId="dialog-title"
+      title="Register station"
+      subtitle="Add an autonomous station to the central fleet registry."
+      onClose={onClose}
+    >
+      <form onSubmit={(event) => void save(event)}>
+        <label>
+          Station ID
+          <input
+            required
+            pattern="[A-Za-z0-9_-]+"
+            value={form.stationId}
+            onChange={(e) => setForm({ ...form, stationId: e.target.value })}
+            placeholder="PLANT001"
+          />
+          <span className="field-hint">Alphanumeric characters, hyphens, and underscores only.</span>
+        </label>
+        <label>
+          Station name
+          <input
+            required
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            placeholder="North production hall"
+          />
+        </label>
+        <label>
+          Facility or site
+          <input
+            required
+            value={form.site}
+            onChange={(e) => setForm({ ...form, site: e.target.value })}
+            placeholder="North campus"
+          />
+        </label>
+        <div className="form-two">
+          <label>
+            Latitude
+            <input
+              type="number"
+              step="any"
+              min={-90}
+              max={90}
+              value={form.latitude}
+              onChange={(e) => setForm({ ...form, latitude: e.target.value })}
+              placeholder="Optional"
+            />
+          </label>
+          <label>
+            Longitude
+            <input
+              type="number"
+              step="any"
+              min={-180}
+              max={180}
+              value={form.longitude}
+              onChange={(e) => setForm({ ...form, longitude: e.target.value })}
+              placeholder="Optional"
+            />
+          </label>
+        </div>
+        <label>
+          Display timezone
+          <input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} />
+        </label>
+        {error && (
+          <div className="form-error" role="alert">
+            {error}
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
-            <X size={18} />
+        )}
+        <div className="dialog-actions">
+          <button type="button" className="button button-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button disabled={busy} className="button button-primary">
+            {busy ? "Saving…" : "Register station"}
           </button>
         </div>
-        <form onSubmit={(event) => void save(event)}>
-          <label>
-            Station ID
-            <input
-              required
-              pattern="[A-Za-z0-9_-]+"
-              value={form.stationId}
-              onChange={(e) => setForm({ ...form, stationId: e.target.value })}
-              placeholder="PLANT001"
-            />
-            <span className="field-hint">Alphanumeric characters, hyphens, and underscores only.</span>
-          </label>
-          <label>
-            Station name
-            <input
-              required
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder="North production hall"
-            />
-          </label>
-          <label>
-            Facility or site
-            <input
-              required
-              value={form.site}
-              onChange={(e) => setForm({ ...form, site: e.target.value })}
-              placeholder="North campus"
-            />
-          </label>
-          <div className="form-two">
-            <label>
-              Latitude
-              <input
-                type="number"
-                step="any"
-                min={-90}
-                max={90}
-                value={form.latitude}
-                onChange={(e) => setForm({ ...form, latitude: e.target.value })}
-                placeholder="Optional"
-              />
-            </label>
-            <label>
-              Longitude
-              <input
-                type="number"
-                step="any"
-                min={-180}
-                max={180}
-                value={form.longitude}
-                onChange={(e) => setForm({ ...form, longitude: e.target.value })}
-                placeholder="Optional"
-              />
-            </label>
-          </div>
-          <label>
-            Display timezone
-            <input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} />
-          </label>
-          {error && <div className="form-error">{error}</div>}
-          <div className="dialog-actions">
-            <button type="button" className="button button-secondary" onClick={onClose}>
-              Cancel
-            </button>
-            <button disabled={busy} className="button button-primary">
-              {busy ? "Saving…" : "Register station"}
-            </button>
-          </div>
-        </form>
-      </section>
-    </div>
+      </form>
+    </ModalDialog>
   );
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -24,13 +24,9 @@ import {
   Wifi,
   X,
 } from "lucide-react";
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { io, type Socket } from "socket.io-client";
 import { Metric } from "./components/Badges";
-import { HelpDialog } from "./components/HelpDialog";
-import { MapPage } from "./components/MapView";
-import { AdminPage, AlertsPage, AnalyticsPage } from "./components/OperationsViews";
-import { StationDetail, StationDialog, StationRow } from "./components/StationViews";
+import { StationRow } from "./components/StationRow";
 import {
   downloadCsv,
   formatRelative,
@@ -41,7 +37,29 @@ import {
   type User,
 } from "./types";
 
+const TelemetryChart = lazy(() =>
+  import("./components/TelemetryChart").then((mod) => ({ default: mod.TelemetryChart }))
+);
+const HelpDialog = lazy(() => import("./components/HelpDialog"));
+const MapPage = lazy(() => import("./components/MapView"));
+const AnalyticsPage = lazy(() =>
+  import("./components/OperationsViews").then((mod) => ({ default: mod.AnalyticsPage }))
+);
+const AlertsPage = lazy(() =>
+  import("./components/OperationsViews").then((mod) => ({ default: mod.AlertsPage }))
+);
+const AdminPage = lazy(() =>
+  import("./components/OperationsViews").then((mod) => ({ default: mod.AdminPage }))
+);
+const StationDetail = lazy(() =>
+  import("./components/StationViews").then((mod) => ({ default: mod.StationDetail }))
+);
+const StationDialog = lazy(() =>
+  import("./components/StationViews").then((mod) => ({ default: mod.StationDialog }))
+);
+
 const API = import.meta.env.VITE_API_URL || "http://localhost:4100";
+const WORKSPACE_NAME = import.meta.env.VITE_WORKSPACE_NAME || "Central Fleet";
 
 const NAV_LINKS: { label: Page; icon: typeof LayoutDashboard }[] = [
   { label: "Overview", icon: LayoutDashboard },
@@ -83,6 +101,9 @@ function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [serviceState, setServiceState] = useState<{ database: string; mqtt: string } | null>(null);
+  const menuToggleRef = useRef<HTMLButtonElement | null>(null);
+  const sidebarCloseRef = useRef<HTMLButtonElement | null>(null);
+  const needsAnalytics = !selected && (page === "Overview" || page === "Analytics");
 
   const api = useCallback(
     async (path: string, init: RequestInit = {}) => {
@@ -111,34 +132,36 @@ function App() {
     if (!session) return;
     setRefreshing(true);
     try {
-      const [nextFleet, nextAlerts, analytics, health] = await Promise.all([
+      const [nextFleet, nextAlerts, health, analytics] = await Promise.all([
         api("/api/fleet"),
         api("/api/alerts?status=open"),
-        api(`/api/analytics/overview?range=${range}`),
         api("/api/health"),
+        needsAnalytics ? api(`/api/analytics/overview?range=${range}`) : Promise.resolve(null),
       ]);
       setFleet(nextFleet);
       setAlerts(nextAlerts.items || []);
       setServiceState({ database: health.database, mqtt: health.mqtt });
       setLastSyncedAt(new Date().toISOString());
-      setChartData(
-        (analytics.buckets || []).map((entry: { _id: string; gas: number; temperature: number }) => ({
-          time: new Date(entry._id).toLocaleString([], {
-            month: "short",
-            day: "numeric",
-            hour: range === "24h" ? "numeric" : undefined,
-          }),
-          gas: Math.round(entry.gas),
-          temperature: Number(entry.temperature.toFixed(1)),
-        }))
-      );
+      if (analytics) {
+        setChartData(
+          (analytics.buckets || []).map((entry: { _id: string; gas: number; temperature: number }) => ({
+            time: new Date(entry._id).toLocaleString([], {
+              month: "short",
+              day: "numeric",
+              hour: range === "24h" ? "numeric" : undefined,
+            }),
+            gas: Math.round(entry.gas),
+            temperature: Number(entry.temperature.toFixed(1)),
+          }))
+        );
+      }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Unable to refresh fleet data.");
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [api, range, session]);
+  }, [api, needsAnalytics, range, session]);
 
   useEffect(() => {
     void refresh();
@@ -146,19 +169,41 @@ function App() {
 
   useEffect(() => {
     if (!session) return;
+    let debounceTimer: number | null = null;
+    const scheduleRefresh = () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void refresh();
+      }, 250);
+    };
     const socket: Socket = io(API, { auth: { token: session.token }, transports: ["websocket"] });
     socket.on("connect", () => setNotice(""));
-    socket.on("fleet:updated", () => void refresh());
-    socket.on("alerts:updated", () => void refresh());
+    socket.on("fleet:updated", scheduleRefresh);
+    socket.on("alerts:updated", scheduleRefresh);
     socket.on("connect_error", () =>
       setNotice("Live updates are reconnecting. Showing the latest saved data.")
     );
     const timer = window.setInterval(() => void refresh(), 30000);
     return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       window.clearInterval(timer);
       socket.disconnect();
     };
   }, [session, refresh]);
+
+  useEffect(() => {
+    if (!mobileNav) return;
+    sidebarCloseRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMobileNav(false);
+        menuToggleRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileNav]);
 
   const filteredStations = useMemo(
     () =>
@@ -243,9 +288,9 @@ function App() {
 
   return (
     <div className="app-shell">
-      <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
+      <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`} aria-label="Primary navigation">
         <div className="brand">
-          <div className="brand-mark">
+          <div className="brand-mark" aria-hidden="true">
             <Waves size={19} strokeWidth={2.4} />
           </div>
           <div>
@@ -253,9 +298,13 @@ function App() {
             <span>MASTER CONTROL</span>
           </div>
           <button
+            ref={sidebarCloseRef}
             type="button"
             className="icon-btn nav-close"
-            onClick={() => setMobileNav(false)}
+            onClick={() => {
+              setMobileNav(false);
+              menuToggleRef.current?.focus();
+            }}
             aria-label="Close navigation"
           >
             <X size={18} />
@@ -263,31 +312,37 @@ function App() {
         </div>
 
         <div className="workspace-badge">
-          <span className="workspace-avatar">N</span>
+          <span className="workspace-avatar" aria-hidden="true">
+            {WORKSPACE_NAME.slice(0, 1).toUpperCase()}
+          </span>
           <div>
-            <strong>Northstar Industries</strong>
-            <span>Fleet Operations</span>
+            <strong>{WORKSPACE_NAME}</strong>
+            <span>Operations Control</span>
           </div>
         </div>
 
         <div className="nav-label">MONITORING</div>
-        <nav className="nav-list">
-          {NAV_LINKS.map(({ label, icon: Icon }) => (
-            <button
-              key={label}
-              type="button"
-              onClick={() => {
-                setPage(label);
-                setSelected(null);
-                setMobileNav(false);
-              }}
-              className={`nav-item ${page === label && !selected ? "nav-active" : ""}`}
-            >
-              <Icon size={17} />
-              <span>{label}</span>
-              {label === "Alerts" && alerts.length > 0 && <em>{alerts.length}</em>}
-            </button>
-          ))}
+        <nav className="nav-list" aria-label="Workspace sections">
+          {NAV_LINKS.map(({ label, icon: Icon }) => {
+            const isCurrent = page === label && !selected;
+            return (
+              <button
+                key={label}
+                type="button"
+                aria-current={isCurrent ? "page" : undefined}
+                onClick={() => {
+                  setPage(label);
+                  setSelected(null);
+                  setMobileNav(false);
+                }}
+                className={`nav-item ${isCurrent ? "nav-active" : ""}`}
+              >
+                <Icon size={17} aria-hidden="true" />
+                <span>{label}</span>
+                {label === "Alerts" && alerts.length > 0 && <em>{alerts.length}</em>}
+              </button>
+            );
+          })}
         </nav>
 
         <div className="sidebar-bottom">
@@ -337,8 +392,10 @@ function App() {
         <header className="topbar">
           <div className="breadcrumbs">
             <button
+              ref={menuToggleRef}
               type="button"
               className="icon-btn menu-toggle"
+              aria-expanded={mobileNav}
               onClick={() => setMobileNav(true)}
               aria-label="Open navigation"
             >
@@ -374,15 +431,16 @@ function App() {
 
           <div className="topbar-actions">
             {lastSyncedAt && <span className="sync-time">Synced {formatRelative(lastSyncedAt)}</span>}
-            <div className="system-state">
+            <div className="system-state" title={systemStatusText} aria-label={systemStatusText}>
               <span
+                aria-hidden="true"
                 className={`pulse-dot ${
                   serviceState?.database === "connected" && serviceState?.mqtt === "connected"
                     ? ""
                     : "pulse-idle"
                 }`}
               />
-              {systemStatusText}
+              <span className="system-state-label">{systemStatusText}</span>
             </div>
             <button
               type="button"
@@ -413,20 +471,21 @@ function App() {
             </div>
           )}
 
-          {liveSelected ? (
-            <StationDetail
-              api={api}
-              station={liveSelected}
-              readings={liveSelected.readings}
-              onBack={() => setSelected(null)}
-              onRefresh={refresh}
-              onShowOnMap={(stationId) => {
-                setSelected(null);
-                setMapFocusStationId(stationId);
-                setPage("Map");
-              }}
-            />
-          ) : page === "Overview" || page === "Stations" ? (
+          <Suspense fallback={<div className="simple-empty">Loading view…</div>}>
+            {liveSelected ? (
+              <StationDetail
+                api={api}
+                station={liveSelected}
+                readings={liveSelected.readings}
+                onBack={() => setSelected(null)}
+                onRefresh={refresh}
+                onShowOnMap={(stationId) => {
+                  setSelected(null);
+                  setMapFocusStationId(stationId);
+                  setPage("Map");
+                }}
+              />
+            ) : page === "Overview" || page === "Stations" ? (
             <>
               <div className="page-heading">
                 <div>
@@ -497,6 +556,7 @@ function App() {
                       <div className="segmented" role="group" aria-label="Chart metric">
                         <button
                           type="button"
+                          aria-pressed={chartMetric === "gas"}
                           className={chartMetric === "gas" ? "selected" : ""}
                           onClick={() => setChartMetric("gas")}
                         >
@@ -504,6 +564,7 @@ function App() {
                         </button>
                         <button
                           type="button"
+                          aria-pressed={chartMetric === "temperature"}
                           className={chartMetric === "temperature" ? "selected" : ""}
                           onClick={() => setChartMetric("temperature")}
                         >
@@ -521,6 +582,7 @@ function App() {
                           <button
                             key={key}
                             type="button"
+                            aria-pressed={range === key}
                             className={range === key ? "selected" : ""}
                             onClick={() => setRange(key)}
                           >
@@ -531,44 +593,16 @@ function App() {
                     </div>
                   </div>
                   {chartData.length ? (
-                    <div className="chart-area">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <AreaChart data={chartData} margin={{ top: 12, right: 10, left: -12, bottom: 0 }}>
-                          <defs>
-                            <linearGradient id="gas-fill" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="0%" stopColor="#187b73" stopOpacity={0.22} />
-                              <stop offset="100%" stopColor="#187b73" stopOpacity={0.01} />
-                            </linearGradient>
-                          </defs>
-                          <CartesianGrid stroke="#e9edf0" vertical={false} />
-                          <XAxis
-                            dataKey="time"
-                            tickLine={false}
-                            axisLine={false}
-                            tick={{ fill: "#6f7f87", fontSize: 11 }}
-                            minTickGap={32}
-                          />
-                          <YAxis tickLine={false} axisLine={false} tick={{ fill: "#6f7f87", fontSize: 11 }} />
-                          <Tooltip
-                            contentStyle={{
-                              border: "1px solid #dbe3e6",
-                              borderRadius: 10,
-                              boxShadow: "0 8px 24px #1d363b1a",
-                              fontSize: 12,
-                            }}
-                          />
-                          <Area
-                            type="monotone"
-                            dataKey={chartMetric}
-                            name={chartMetric === "gas" ? "Gas" : "Temperature (°C)"}
-                            stroke="#167c73"
-                            strokeWidth={2.2}
-                            fill="url(#gas-fill)"
-                            activeDot={{ r: 4, fill: "#167c73", stroke: "white", strokeWidth: 2 }}
-                          />
-                        </AreaChart>
-                      </ResponsiveContainer>
-                    </div>
+                    <Suspense fallback={<div className="chart-empty">Loading chart…</div>}>
+                      <TelemetryChart
+                        data={chartData}
+                        metric={chartMetric}
+                        gradientId="gas-fill"
+                        containerClassName="chart-area"
+                        margin={{ top: 12, right: 10, left: -12, bottom: 0 }}
+                        minTickGap={32}
+                      />
+                    </Suspense>
                   ) : (
                     <div className="chart-empty">
                       <div className="chart-empty-icon">
@@ -600,8 +634,9 @@ function App() {
 
                 <div className="table-toolbar">
                   <label className="search-field">
-                    <Search size={16} />
+                    <Search size={16} aria-hidden="true" />
                     <input
+                      aria-label="Search stations by name, ID, or facility"
                       value={search}
                       onChange={(event) => setSearch(event.target.value)}
                       placeholder="Search by name, station ID, or facility"
@@ -613,6 +648,7 @@ function App() {
                       <button
                         key={option}
                         type="button"
+                        aria-pressed={filter === option}
                         className={`filter-pill ${filter === option ? "active" : ""}`}
                         onClick={() => setFilter(option)}
                       >
@@ -724,9 +760,9 @@ function App() {
                     >
                       <ChevronLeft size={16} />
                     </button>
-                    <button type="button" className="current-page">
+                    <span className="current-page" aria-current="page">
                       {currentTablePage}
-                    </button>
+                    </span>
                     <button
                       type="button"
                       disabled={currentTablePage >= totalPages}
@@ -766,6 +802,7 @@ function App() {
           ) : (
             <AdminPage user={session.user} serviceState={serviceState} api={api} />
           )}
+          </Suspense>
         </div>
 
         <footer className="footer">
@@ -785,18 +822,20 @@ function App() {
         </footer>
       </main>
 
-      {dialog && (
-        <StationDialog
-          api={api}
-          onClose={() => setDialog(false)}
-          onSaved={() => {
-            setDialog(false);
-            void refresh();
-          }}
-        />
-      )}
+      <Suspense fallback={null}>
+        {dialog && (
+          <StationDialog
+            api={api}
+            onClose={() => setDialog(false)}
+            onSaved={() => {
+              setDialog(false);
+              void refresh();
+            }}
+          />
+        )}
 
-      {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+        {helpOpen && <HelpDialog onClose={() => setHelpOpen(false)} />}
+      </Suspense>
     </div>
   );
 }
@@ -895,7 +934,7 @@ function Login({ onLogin }: { onLogin: (session: { token: string; user: User }) 
         </div>
       </section>
 
-      <div className="login-footer">Industrial air quality monitoring · Central control plane</div>
+      <footer className="login-footer">Industrial air quality monitoring · Central control plane</footer>
     </main>
   );
 }

@@ -12,6 +12,7 @@ export async function connectDatabase() {
     database.collection("station_latest_state").createIndex({ stationId: 1 }, { unique: true }),
     database.collection("sensor_readings").createIndex({ stationId: 1, eventId: 1 }, { unique: true }),
     database.collection("sensor_readings").createIndex({ stationId: 1, capturedAt: -1 }),
+    database.collection("sensor_readings").createIndex({ capturedAt: -1 }),
     database.collection("ack_outbox").createIndex({ stationId: 1, eventId: 1 }, { unique: true }),
     database.collection("ack_outbox").createIndex({ status: 1, createdAt: 1 }),
     database.collection("station_status_events").createIndex({ stationId: 1, receivedAt: -1 }),

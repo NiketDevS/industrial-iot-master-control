@@ -126,15 +126,15 @@ Copy `.env.example` to `.env` in the repository root and configure the values fo
 | `NODE_ENV` | No | `development` | Runtime mode (`development`, `production`, etc.). |
 | `API_PORT` | No | `4100` | Port for the Express API and Socket.IO server. |
 | `WEB_ORIGIN` | No | `http://localhost:5173` | Allowed CORS origin for API and Socket.IO connections. |
-| `MONGODB_URI` | Yes | `mongodb://127.0.0.1:27017` | MongoDB replica set connection URI (e.g., Atlas `mongodb+srv://...`). |
+| `MONGODB_URI` | Yes | `mongodb://127.0.0.1:27017/?replicaSet=rs0` | MongoDB replica set connection URI (e.g., Atlas `mongodb+srv://...`). |
 | `MONGODB_DATABASE` | No | `industrial_iot_master` | Target MongoDB database name. |
 | `JWT_SECRET` | Yes | — | Signing secret for JWT tokens (**minimum 24 characters**). |
 | `JWT_EXPIRES_IN` | No | `8h` | JWT token expiration duration. |
 | `BOOTSTRAP_ADMIN_EMAIL` | Recommended | — | Initial admin email created on startup if no user with that email exists. |
 | `BOOTSTRAP_ADMIN_PASSWORD` | Recommended | — | Initial admin password (**minimum 12 characters**). |
 | `MQTT_URL` | For MQTT | — | Broker URL (`mqtts://host:8883`). Leave blank to disable ingestion; template hosts (`example.com`, `*.example.com`, `*.invalid`, `*.test`) are ignored. |
-| `MQTT_USERNAME` | If broker requires | — | MQTT broker username. |
-| `MQTT_PASSWORD` | If broker requires | — | MQTT broker password. |
+| `MQTT_USERNAME` | When `MQTT_URL` is set | — | MQTT broker username. |
+| `MQTT_PASSWORD` | When `MQTT_URL` is set | — | MQTT broker password. |
 | `MQTT_CLIENT_ID` | No | `master-control-ingest` | Persistent MQTT client ID (`clean: false`). Must be unique among all clients on the broker. |
 | `MQTT_PROTOCOL_VERSION` | No | `4` | MQTT protocol version (`4` = MQTT 3.1.1, `5` = MQTT 5). |
 | `MQTT_RECONNECT_MIN_MS` | No | `1000` | Minimum reconnect backoff (ms). |
@@ -199,6 +199,7 @@ Copy `.env.example` to `.env` in the repository root and configure the values fo
 | `npm run build` | Builds `@master/edge-contracts`, `@master/web` (`dist/`), and `@master/api` (`dist/`). |
 | `npm run start` | Runs the compiled API server (`node apps/api/dist/index.js`). |
 | `npm run typecheck` | Builds contracts (`pretypecheck`) and runs `tsc --noEmit` across all three workspaces. |
+| `npm test` | Runs local API unit tests for validation, security helpers and ingestion ordering. |
 | `npm run admin:reset-password` | Creates or updates the bootstrap administrator password from `.env`. |
 
 ---
@@ -265,7 +266,7 @@ Contracts are defined in [`packages/edge-contracts/src/index.ts`](packages/edge-
 
 ### Transactional Guarantees
 1. **Deduplication**: `(stationId, eventId)` is uniquely indexed on `sensor_readings`. Duplicate deliveries do not insert duplicate readings; any prior `published` entry in `ack_outbox` is reset to `stored` so the station receives its acknowledgement again.
-2. **Latest State Monotonicity**: `station_latest_state` updates only when `capturedAt` is newer than the currently stored reading.
+2. **Latest State Monotonicity**: `station_latest_state` follows the Edge's monotonic per-station `sequence`, so readings with equal-millisecond timestamps still advance correctly. Late status packets are retained in event history but cannot replace a newer status snapshot.
 3. **Outbox-Backed ACKs**: The reading, latest state, applicable threshold alerts, and `ack_outbox` record commit inside one MongoDB transaction (`majority` read/write concern). ACKs are published only after commit, with a 5-second retry loop for unpublished ACKs.
 4. **Rejections**: Malformed JSON, Zod contract failures, topic/payload ID mismatches, and unknown/inactive station IDs are recorded in `ingestion_rejections`.
 
@@ -354,7 +355,9 @@ All protected routes require `Authorization: Bearer <token>`.
 
 - **No fabricated units**: Gas and baseline values are preserved directly from the Edge contract without unverified unit labels (such as `ppm`), as documented in [`DESIGN.md`](DESIGN.md) and [`PRODUCT.md`](PRODUCT.md).
 - **CSV Formula Protection**: Exported station lists and telemetry history prefix leading `=`, `+`, `-`, `@`, `\t`, or `\r` characters to mitigate spreadsheet formula injection.
-- **Credential Isolation**: Broker credentials, CA/mTLS files, and `JWT_SECRET` stay strictly server-side; API responses never include password hashes.
+- **Credential Isolation**: Broker credentials, CA/mTLS files, and `JWT_SECRET` stay strictly server-side; API responses never include password hashes. MQTT credentials belong in their dedicated environment variables, and production broker URLs must use `mqtts://`.
+- **Authentication**: Login attempts are rate-limited per account and client address. API authorization reloads the active account and role for each request, so disabled accounts and role changes take effect immediately. New bcrypt passwords are limited to 72 UTF-8 bytes, with their exact byte length stored to prevent suffix matching. Legacy hashes without length metadata may require a password reset to remove bcrypt truncation ambiguity.
+- **MongoDB Defaults**: The local URI includes `replicaSet=rs0`, because this application depends on transactions and change streams. A standalone local MongoDB server is not sufficient.
 - **Production Hardening**: Before production deployment, replace the sample `JWT_SECRET`, remove or rotate bootstrap credentials, enforce HTTPS/TLS termination, restrict `WEB_ORIGIN`, and configure MongoDB backups and broker ACLs.
 
 ---

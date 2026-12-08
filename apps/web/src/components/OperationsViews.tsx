@@ -14,10 +14,10 @@ import {
   SlidersHorizontal,
   UserPlus,
   Users,
-  X,
 } from "lucide-react";
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Freshness, Metric, StatePill } from "./Badges";
+import { ModalDialog } from "./Dialog";
+import { TelemetryChart } from "./TelemetryChart";
 import {
   formatRelative,
   formatUtcTimestamp,
@@ -74,6 +74,7 @@ export function AnalyticsPage({
           <div className="segmented" role="group" aria-label="Analytics metric">
             <button
               type="button"
+              aria-pressed={metric === "gas"}
               className={metric === "gas" ? "selected" : ""}
               onClick={() => setMetric("gas")}
             >
@@ -81,6 +82,7 @@ export function AnalyticsPage({
             </button>
             <button
               type="button"
+              aria-pressed={metric === "temperature"}
               className={metric === "temperature" ? "selected" : ""}
               onClick={() => setMetric("temperature")}
             >
@@ -88,8 +90,8 @@ export function AnalyticsPage({
             </button>
           </div>
           <label className="filter-select range-select">
-            <Filter size={15} />
-            <select value={range} onChange={(event) => setRange(event.target.value)}>
+            <Filter size={15} aria-hidden="true" />
+            <select aria-label="Analytics time range" value={range} onChange={(event) => setRange(event.target.value)}>
               <option value="24h">Last 24 hours</option>
               <option value="7d">Last 7 days</option>
               <option value="30d">Last 30 days</option>
@@ -143,38 +145,14 @@ export function AnalyticsPage({
           </span>
         </div>
         {data.length ? (
-          <div className="large-chart">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={data} margin={{ top: 12, right: 12, left: -10, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="analytics-fill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#187b73" stopOpacity={0.22} />
-                    <stop offset="100%" stopColor="#187b73" stopOpacity={0.01} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid stroke="#e9edf0" vertical={false} />
-                <XAxis dataKey="time" tickLine={false} axisLine={false} tick={{ fill: "#6f7f87", fontSize: 12 }} />
-                <YAxis tickLine={false} axisLine={false} tick={{ fill: "#6f7f87", fontSize: 12 }} />
-                <Tooltip
-                  contentStyle={{
-                    border: "1px solid #dbe3e6",
-                    borderRadius: 10,
-                    boxShadow: "0 8px 24px #1d363b1a",
-                    fontSize: 12,
-                  }}
-                />
-                <Area
-                  dataKey={metric}
-                  name={metric === "gas" ? "Gas" : "Temperature (°C)"}
-                  type="monotone"
-                  stroke="#167c73"
-                  strokeWidth={2.2}
-                  fill="url(#analytics-fill)"
-                  activeDot={{ r: 4, fill: "#167c73", stroke: "#fff", strokeWidth: 2 }}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+          <TelemetryChart
+            data={data}
+            metric={metric}
+            gradientId="analytics-fill"
+            containerClassName="large-chart"
+            margin={{ top: 12, right: 12, left: -10, bottom: 0 }}
+            tickFontSize={12}
+          />
         ) : (
           <div className="chart-empty">
             <div className="chart-empty-icon">
@@ -205,14 +183,25 @@ export function AnalyticsPage({
                   <th>TEMP °C</th>
                   <th>QUALITY</th>
                   <th>LAST TELEMETRY</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
                 {stations.map((s) => {
                   const { cloudTone, qualityTone } = getStationTones(s);
                   return (
-                    <tr key={s.stationId} onClick={() => onSelectStation(s)}>
-                      <td>
+                    <tr
+                      key={s.stationId}
+                      tabIndex={0}
+                      onClick={() => onSelectStation(s)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          onSelectStation(s);
+                        }
+                      }}
+                    >
+                      <td data-label="Station">
                         <div className="station-name">
                           <span>
                             <strong>{s.name}</strong>
@@ -220,22 +209,41 @@ export function AnalyticsPage({
                           </span>
                         </div>
                       </td>
-                      <td>
+                      <td data-label="Cloud state">
                         <StatePill label={s.operationalState || "Unknown"} tone={cloudTone} />
                       </td>
-                      <td>
+                      <td data-label="Freshness">
                         <Freshness value={s.dataFreshness} />
                       </td>
-                      <td className="num-cell">{s.readings ? s.readings.gas : "—"}</td>
-                      <td className="num-cell">{s.readings ? `${s.readings.temperature} °C` : "—"}</td>
-                      <td>
+                      <td className="num-cell" data-label="Gas">
+                        {s.readings ? s.readings.gas : "—"}
+                      </td>
+                      <td className="num-cell" data-label="Temp °C">
+                        {s.readings ? `${s.readings.temperature} °C` : "—"}
+                      </td>
+                      <td data-label="Quality">
                         {s.readings ? (
                           <span className={`quality-chip quality-chip-${qualityTone}`}>{s.readings.quality}</span>
                         ) : (
                           <span className="muted">—</span>
                         )}
                       </td>
-                      <td>{s.lastTelemetryAt ? formatRelative(s.lastTelemetryAt) : <span className="muted">No readings</span>}</td>
+                      <td data-label="Last telemetry">
+                        {s.lastTelemetryAt ? formatRelative(s.lastTelemetryAt) : <span className="muted">No readings</span>}
+                      </td>
+                      <td className="row-action-cell">
+                        <button
+                          type="button"
+                          className="row-more"
+                          aria-label={`Open ${s.name}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onSelectStation(s);
+                          }}
+                        >
+                          <ChevronRight size={16} />
+                        </button>
+                      </td>
                     </tr>
                   );
                 })}
@@ -338,11 +346,24 @@ export function AlertsPage({
           <p>Review operational threshold events and manage fleet alert rules.</p>
         </div>
         <div className="heading-actions">
-          <div className="segmented" role="tablist" aria-label="Alert center sections">
+          <div
+            className="segmented"
+            role="tablist"
+            aria-label="Alert center sections"
+            onKeyDown={(event) => {
+              if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+                event.preventDefault();
+                setTab((current) => (current === "alerts" ? "rules" : "alerts"));
+              }
+            }}
+          >
             <button
               type="button"
+              id="tab-alerts"
               role="tab"
               aria-selected={tab === "alerts"}
+              aria-controls="panel-alerts"
+              tabIndex={tab === "alerts" ? 0 : -1}
               className={tab === "alerts" ? "selected" : ""}
               onClick={() => setTab("alerts")}
             >
@@ -350,8 +371,11 @@ export function AlertsPage({
             </button>
             <button
               type="button"
+              id="tab-rules"
               role="tab"
               aria-selected={tab === "rules"}
+              aria-controls="panel-rules"
+              tabIndex={tab === "rules" ? 0 : -1}
               className={tab === "rules" ? "selected" : ""}
               onClick={() => setTab("rules")}
             >
@@ -368,7 +392,7 @@ export function AlertsPage({
       </div>
 
       {tab === "alerts" ? (
-        <section className="stations-panel alerts-panel">
+        <section id="panel-alerts" role="tabpanel" aria-labelledby="tab-alerts" className="stations-panel alerts-panel">
           <div className="panel-head table-panel-head">
             <div>
               <h2>{statusFilter === "open" ? "Open alerts" : "All alert events"}</h2>
@@ -378,9 +402,10 @@ export function AlertsPage({
                   : `${displayedAlerts.length} recent events`}
               </p>
             </div>
-            <div className="segmented">
+            <div className="segmented" role="group" aria-label="Filter alert status">
               <button
                 type="button"
+                aria-pressed={statusFilter === "open"}
                 className={statusFilter === "open" ? "selected" : ""}
                 onClick={() => setStatusFilter("open")}
               >
@@ -388,6 +413,7 @@ export function AlertsPage({
               </button>
               <button
                 type="button"
+                aria-pressed={statusFilter === "all"}
                 className={statusFilter === "all" ? "selected" : ""}
                 onClick={() => setStatusFilter("all")}
               >
@@ -481,7 +507,7 @@ export function AlertsPage({
           )}
         </section>
       ) : (
-        <section className="stations-panel">
+        <section id="panel-rules" role="tabpanel" aria-labelledby="tab-rules" className="stations-panel">
           <div className="panel-head table-panel-head">
             <div>
               <h2>Threshold alert rules</h2>
@@ -507,16 +533,20 @@ export function AlertsPage({
                 <tbody>
                   {rules.map((rule) => (
                     <tr key={rule._id} className="static-row">
-                      <td>
+                      <td data-label="Rule name">
                         <strong>{rule.name}</strong>
                       </td>
-                      <td className="capitalize-cell">{rule.metric}</td>
-                      <td className="mono-cell">
+                      <td className="capitalize-cell" data-label="Metric">
+                        {rule.metric}
+                      </td>
+                      <td className="mono-cell" data-label="Condition">
                         {rule.operator} {rule.threshold}
                       </td>
-                      <td>{rule.scope === "fleet" ? "All fleet stations" : rule.scope}</td>
-                      <td className="num-cell">{rule.cooldownSeconds ?? 300}s</td>
-                      <td>
+                      <td data-label="Scope">{rule.scope === "fleet" ? "All fleet stations" : rule.scope}</td>
+                      <td className="num-cell" data-label="Cooldown">
+                        {rule.cooldownSeconds ?? 300}s
+                      </td>
+                      <td data-label="Status">
                         <StatePill label={rule.active ? "Active" : "Paused"} tone={rule.active ? "green" : "gray"} />
                       </td>
                     </tr>
@@ -611,94 +641,86 @@ function AlertRuleDialog({
   }
 
   return (
-    <div className="dialog-backdrop" onClick={onClose}>
-      <section
-        className="dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="rule-dialog-title"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="dialog-head">
-          <div>
-            <h2 id="rule-dialog-title">Create alert rule</h2>
-            <p>Trigger an open alert when telemetry crosses a configured threshold.</p>
-          </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
-            <X size={18} />
-          </button>
-        </div>
-        <form onSubmit={(event) => void submit(event)}>
+    <ModalDialog
+      titleId="rule-dialog-title"
+      title="Create alert rule"
+      subtitle="Trigger an open alert when telemetry crosses a configured threshold."
+      onClose={onClose}
+    >
+      <form onSubmit={(event) => void submit(event)}>
+        <label>
+          Rule name
+          <input
+            required
+            minLength={2}
+            maxLength={100}
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            placeholder="High gas concentration"
+          />
+        </label>
+        <div className="form-two">
           <label>
-            Rule name
+            Metric
+            <select
+              value={form.metric}
+              onChange={(e) => setForm({ ...form, metric: e.target.value as "gas" | "temperature" | "humidity" })}
+            >
+              <option value="gas">Gas reading</option>
+              <option value="temperature">Temperature (°C)</option>
+              <option value="humidity">Humidity (%)</option>
+            </select>
+          </label>
+          <label>
+            Condition
+            <select
+              value={form.operator}
+              onChange={(e) => setForm({ ...form, operator: e.target.value as "above" | "below" })}
+            >
+              <option value="above">Above</option>
+              <option value="below">Below</option>
+            </select>
+          </label>
+        </div>
+        <div className="form-two">
+          <label>
+            Threshold
             <input
               required
-              minLength={2}
-              maxLength={100}
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder="High gas concentration"
+              type="number"
+              step="any"
+              value={form.threshold}
+              onChange={(e) => setForm({ ...form, threshold: e.target.value })}
+              placeholder="e.g. 400"
             />
           </label>
-          <div className="form-two">
-            <label>
-              Metric
-              <select
-                value={form.metric}
-                onChange={(e) => setForm({ ...form, metric: e.target.value as "gas" | "temperature" | "humidity" })}
-              >
-                <option value="gas">Gas reading</option>
-                <option value="temperature">Temperature (°C)</option>
-                <option value="humidity">Humidity (%)</option>
-              </select>
-            </label>
-            <label>
-              Condition
-              <select
-                value={form.operator}
-                onChange={(e) => setForm({ ...form, operator: e.target.value as "above" | "below" })}
-              >
-                <option value="above">Above</option>
-                <option value="below">Below</option>
-              </select>
-            </label>
+          <label>
+            Scope
+            <select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>
+              <option value="fleet">Entire fleet</option>
+              {stations.map((s) => (
+                <option key={s.stationId} value={s.stationId}>
+                  {s.name} ({s.stationId})
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {error && (
+          <div className="form-error" role="alert">
+            {error}
           </div>
-          <div className="form-two">
-            <label>
-              Threshold
-              <input
-                required
-                type="number"
-                step="any"
-                value={form.threshold}
-                onChange={(e) => setForm({ ...form, threshold: e.target.value })}
-                placeholder="e.g. 400"
-              />
-            </label>
-            <label>
-              Scope
-              <select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>
-                <option value="fleet">Entire fleet</option>
-                {stations.map((s) => (
-                  <option key={s.stationId} value={s.stationId}>
-                    {s.name} ({s.stationId})
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          {error && <div className="form-error">{error}</div>}
-          <div className="dialog-actions">
-            <button type="button" className="button button-secondary" onClick={onClose}>
-              Cancel
-            </button>
-            <button disabled={busy} className="button button-primary">
-              {busy ? "Creating…" : "Create rule"}
-            </button>
-          </div>
-        </form>
-      </section>
-    </div>
+        )}
+        <div className="dialog-actions">
+          <button type="button" className="button button-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button disabled={busy} className="button button-primary">
+            {busy ? "Creating…" : "Create rule"}
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
   );
 }
 
@@ -867,17 +889,21 @@ export function AdminPage({
                   <tbody>
                     {users.map((entry) => (
                       <tr key={entry._id} className="static-row">
-                        <td>
+                        <td data-label="Name">
                           <strong>{entry.name}</strong>
                         </td>
-                        <td className="mono-cell">{entry.email}</td>
-                        <td>
+                        <td className="mono-cell" data-label="Email">
+                          {entry.email}
+                        </td>
+                        <td data-label="Role">
                           <span className="role-pill">{entry.role}</span>
                         </td>
-                        <td>
+                        <td data-label="Status">
                           <StatePill label={entry.active ? "Active" : "Disabled"} tone={entry.active ? "green" : "gray"} />
                         </td>
-                        <td className="mono-cell">{entry.createdAt ? formatUtcTimestamp(entry.createdAt) : "—"}</td>
+                        <td className="mono-cell" data-label="Created (UTC)">
+                          {entry.createdAt ? formatUtcTimestamp(entry.createdAt) : "—"}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -912,12 +938,16 @@ export function AdminPage({
                     <tbody>
                       {auditLogs.map((entry, idx) => (
                         <tr key={entry._id || `${entry.action}-${idx}`} className="static-row">
-                          <td className="mono-cell">{formatUtcTimestamp(entry.createdAt)}</td>
-                          <td>
+                          <td className="mono-cell" data-label="Time (UTC)">
+                            {formatUtcTimestamp(entry.createdAt)}
+                          </td>
+                          <td data-label="Action">
                             <span className="action-badge">{entry.action}</span>
                           </td>
-                          <td className="mono-cell">{entry.actorEmail || entry.actorId || "System"}</td>
-                          <td className="mono-cell">
+                          <td className="mono-cell" data-label="Actor">
+                            {entry.actorEmail || entry.actorId || "System"}
+                          </td>
+                          <td className="mono-cell" data-label="Target">
                             {entry.targetType ? `${entry.targetType} · ${entry.targetId || "—"}` : "Session"}
                           </td>
                         </tr>
@@ -938,9 +968,9 @@ export function AdminPage({
                     >
                       <ChevronLeft size={16} />
                     </button>
-                    <button type="button" className="current-page">
+                    <span className="current-page" aria-current="page">
                       {auditPage}
-                    </button>
+                    </span>
                     <button
                       type="button"
                       aria-label="Next audit page"
@@ -1002,6 +1032,10 @@ function UserDialog({
       setError("Password must be at least 12 characters long.");
       return;
     }
+    if (new TextEncoder().encode(form.password).length > 72) {
+      setError("Password must be at most 72 bytes.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -1018,75 +1052,67 @@ function UserDialog({
   }
 
   return (
-    <div className="dialog-backdrop" onClick={onClose}>
-      <section
-        className="dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="user-dialog-title"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="dialog-head">
-          <div>
-            <h2 id="user-dialog-title">Create user account</h2>
-            <p>Provision a role-scoped operator, viewer, or administrator.</p>
+    <ModalDialog
+      titleId="user-dialog-title"
+      title="Create user account"
+      subtitle="Provision a role-scoped operator, viewer, or administrator."
+      onClose={onClose}
+    >
+      <form onSubmit={(event) => void submit(event)}>
+        <label>
+          Full name
+          <input
+            required
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            placeholder="Alex Rivera"
+          />
+        </label>
+        <label>
+          Email address
+          <input
+            required
+            type="email"
+            value={form.email}
+            onChange={(e) => setForm({ ...form, email: e.target.value })}
+            placeholder="alex@company.com"
+          />
+        </label>
+        <div className="form-two">
+          <label>
+            Role
+            <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
+              <option value="viewer">Viewer (read-only)</option>
+              <option value="operator">Operator (alerts)</option>
+              <option value="admin">Admin (full control)</option>
+            </select>
+          </label>
+          <label>
+            Password
+            <input
+              required
+              type="password"
+              minLength={12}
+              value={form.password}
+              onChange={(e) => setForm({ ...form, password: e.target.value })}
+              placeholder="12+ characters"
+            />
+          </label>
+        </div>
+        {error && (
+          <div className="form-error" role="alert">
+            {error}
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
-            <X size={18} />
+        )}
+        <div className="dialog-actions">
+          <button type="button" className="button button-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button disabled={busy} className="button button-primary">
+            {busy ? "Creating…" : "Create user"}
           </button>
         </div>
-        <form onSubmit={(event) => void submit(event)}>
-          <label>
-            Full name
-            <input
-              required
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder="Alex Rivera"
-            />
-          </label>
-          <label>
-            Email address
-            <input
-              required
-              type="email"
-              value={form.email}
-              onChange={(e) => setForm({ ...form, email: e.target.value })}
-              placeholder="alex@company.com"
-            />
-          </label>
-          <div className="form-two">
-            <label>
-              Role
-              <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
-                <option value="viewer">Viewer (read-only)</option>
-                <option value="operator">Operator (alerts)</option>
-                <option value="admin">Admin (full control)</option>
-              </select>
-            </label>
-            <label>
-              Password
-              <input
-                required
-                type="password"
-                minLength={12}
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-                placeholder="12+ characters"
-              />
-            </label>
-          </div>
-          {error && <div className="form-error">{error}</div>}
-          <div className="dialog-actions">
-            <button type="button" className="button button-secondary" onClick={onClose}>
-              Cancel
-            </button>
-            <button disabled={busy} className="button button-primary">
-              {busy ? "Creating…" : "Create user"}
-            </button>
-          </div>
-        </form>
-      </section>
-    </div>
+      </form>
+    </ModalDialog>
   );
 }

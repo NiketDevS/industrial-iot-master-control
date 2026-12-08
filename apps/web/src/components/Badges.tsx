@@ -18,7 +18,9 @@ export function Metric({
     <article className={`metric metric-tone-${tone}`}>
       <div className="metric-head">
         <span>{label}</span>
-        <i className={`metric-icon tone-${tone}`}>{icon}</i>
+        <i className={`metric-icon tone-${tone}`} aria-hidden="true">
+          {icon}
+        </i>
       </div>
       <strong>{value}</strong>
       <span className="metric-note">{note}</span>
@@ -29,7 +31,7 @@ export function Metric({
 export function StatePill({ label, tone }: { label: string; tone: Tone | string }) {
   return (
     <span className={`state-pill state-${tone}`}>
-      <i />
+      <i aria-hidden="true" />
       {label}
     </span>
   );
@@ -40,7 +42,7 @@ export function Freshness({ value }: { value?: string }) {
   const label = value === "fresh" ? "Fresh" : value === "stale" ? "Stale" : "No data";
   return (
     <span className={`freshness fresh-${tone}`}>
-      <span />
+      <span aria-hidden="true" />
       {label}
     </span>
   );
@@ -63,7 +65,7 @@ export function Sensor({
     <div className={`sensor sensor-tone-${tone}`}>
       <div className="sensor-head">
         <span>{label}</span>
-        <i>{icon}</i>
+        <i aria-hidden="true">{icon}</i>
       </div>
       <strong>{value ?? "—"}</strong>
       <span>{unit}</span>

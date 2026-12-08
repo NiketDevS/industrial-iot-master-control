@@ -2,6 +2,7 @@ import mqtt, { type MqttClient } from "mqtt";
 import { MqttStatusMessageSchema, MqttTelemetryAckSchema, MqttTelemetryMessageSchema, getStationTopics, StationIdSchema } from "@master/edge-contracts";
 import { db, mongoClient } from "./db.js";
 import { config, mqttTls } from "./config.js";
+import { hasNewerSequence, isNewerEdgeTimestamp } from "./auditHelpers.js";
 
 function topicStation(topic: string, kind: "telemetry" | "status") {
   const match = topic.match(new RegExp(`^stations/([A-Za-z0-9_-]{1,64})/${kind}$`));
@@ -28,17 +29,20 @@ export function startIngestion() {
   }
   mqttState = "connecting";
   let reconnectAttempts = 0;
-  const client = mqtt.connect(config.MQTT_URL, { username: config.MQTT_USERNAME, password: config.MQTT_PASSWORD, ...mqttTls, clientId: config.MQTT_CLIENT_ID, protocolVersion: config.MQTT_PROTOCOL_VERSION, clean: false, reconnectPeriod: config.MQTT_RECONNECT_MIN_MS, connectTimeout: 15000, rejectUnauthorized: true });
+  const client = mqtt.connect(config.MQTT_URL, { username: config.MQTT_USERNAME, password: config.MQTT_PASSWORD, ...mqttTls, clientId: config.MQTT_CLIENT_ID, protocolVersion: config.MQTT_PROTOCOL_VERSION, clean: false, keepalive: 30, reconnectPeriod: config.MQTT_RECONNECT_MIN_MS, connectTimeout: 15000, rejectUnauthorized: true });
   client.on("connect", () => { mqttState = "connected"; reconnectAttempts = 0; client.options.reconnectPeriod = config.MQTT_RECONNECT_MIN_MS; client.subscribe(["stations/+/telemetry", "stations/+/status"], { qos: 1 }, (error) => error && console.error("MQTT subscription failed", error.message)); });
   client.on("reconnect", () => { mqttState = "connecting"; reconnectAttempts += 1; client.options.reconnectPeriod = computeReconnectDelay(reconnectAttempts); });
   client.on("message", (topic, payload) => {
     void processMessage(client, topic, payload.toString()).catch((error: unknown) => console.error("MQTT message processing failed", error));
   });
   client.on("error", (error) => console.error("MQTT connection error", error.message));
-  const retryTimer = setInterval(() => { void publishPendingAcks(client); }, 5000);
+  const drainAcksSafely = () => {
+    void publishPendingAcks(client).catch(() => console.error("MQTT acknowledgement outbox retry failed; it will retry."));
+  };
+  const retryTimer = setInterval(drainAcksSafely, 5000);
   client.on("close", () => { mqttState = "disconnected"; console.info("MQTT connection closed; reconnecting"); });
   client.once("end", () => clearInterval(retryTimer));
-  void publishPendingAcks(client);
+  drainAcksSafely();
   return client;
 }
 async function processMessage(client: MqttClient, topic: string, raw: string) {
@@ -62,7 +66,8 @@ async function processMessage(client: MqttClient, topic: string, raw: string) {
         if (!existing) {
           await readings.insertOne({ ...event, capturedAt, receivedAt, insertedAt: new Date() }, { session });
           const latest = await db().collection("station_latest_state").findOne({ stationId: event.stationId }, { session });
-          if (!latest || capturedAt > new Date(latest.capturedAt)) await db().collection("station_latest_state").updateOne({ stationId: event.stationId }, { $set: { stationId: event.stationId, eventId: event.eventId, sequence: event.sequence, capturedAt, receivedAt, readings: event.readings } }, { upsert: true, session });
+          // Edge sequence is monotonic and avoids equal-millisecond timestamps leaving stale latest state.
+          if (!latest || hasNewerSequence(event.sequence, Number(latest.sequence))) await db().collection("station_latest_state").updateOne({ stationId: event.stationId }, { $set: { stationId: event.stationId, eventId: event.eventId, sequence: event.sequence, capturedAt, receivedAt, readings: event.readings } }, { upsert: true, session });
         }
         // Reading and acknowledgement task commit atomically on Atlas replica sets.
         const priorAck = await db().collection("ack_outbox").findOne({ stationId: event.stationId, eventId: event.eventId }, { session });
@@ -90,10 +95,18 @@ async function processMessage(client: MqttClient, topic: string, raw: string) {
   if (!result.success) { await recordRejection(topic, "Station status contract validation failed", result.error.flatten()); return; }
   const statusRecord = result.data;
   if (statusRecord.stationId !== statusTopicId) { await recordRejection(topic, "Topic and payload station IDs do not match"); return; }
-  if (!(await db().collection("stations").findOne({ stationId: statusTopicId }))) { await recordRejection(topic, "Unknown station status"); return; }
+  const stations = db().collection("stations");
+  const currentStation = await stations.findOne({ stationId: statusTopicId }, { projection: { lastStatusEdgeAt: 1 } });
+  if (!currentStation) { await recordRejection(topic, "Unknown station status"); return; }
   const receivedAt = new Date();
-  await db().collection("station_status_events").insertOne({ stationId: statusTopicId, payload: statusRecord, edgeTimestamp: new Date(statusRecord.timestamp), receivedAt });
-  await db().collection("stations").updateOne({ stationId: statusTopicId }, { $set: { lastStatusReceivedAt: receivedAt, latestStatus: statusRecord, operationalState: statusRecord.operationalState, serialState: statusRecord.serialState, edgeAppVersion: statusRecord.appVersion, edgeLastReadingAt: statusRecord.lastReadingAt ? new Date(statusRecord.lastReadingAt) : null } });
+  const edgeTimestamp = new Date(statusRecord.timestamp);
+  await db().collection("station_status_events").insertOne({ stationId: statusTopicId, payload: statusRecord, edgeTimestamp, receivedAt });
+  if (isNewerEdgeTimestamp(edgeTimestamp, currentStation.lastStatusEdgeAt as Date | undefined)) {
+    await stations.updateOne(
+      { stationId: statusTopicId, $or: [{ lastStatusEdgeAt: { $exists: false } }, { lastStatusEdgeAt: { $lt: edgeTimestamp } }] },
+      { $set: { lastStatusReceivedAt: receivedAt, lastStatusEdgeAt: edgeTimestamp, latestStatus: statusRecord, operationalState: statusRecord.operationalState, serialState: statusRecord.serialState, edgeAppVersion: statusRecord.appVersion, edgeLastReadingAt: statusRecord.lastReadingAt ? new Date(statusRecord.lastReadingAt) : null } },
+    );
+  }
 }
 async function publishPendingAcks(client: MqttClient) {
   if (!client.connected || ackDrainRunning) return;

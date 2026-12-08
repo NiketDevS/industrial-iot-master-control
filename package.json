@@ -13,6 +13,7 @@
     "build": "npm run build:contracts && npm run build --workspace @master/web && npm run build --workspace @master/api",
     "start": "node apps/api/dist/index.js",
     "admin:reset-password": "tsx apps/api/src/scripts/resetBootstrapAdmin.ts",
+    "test": "npm run build:contracts && tsx --test apps/api/tests/*.test.ts",
     "pretypecheck": "npm run build:contracts",
     "typecheck": "npm run typecheck --workspace @master/edge-contracts && npm run typecheck --workspace @master/api && npm run typecheck --workspace @master/web"
   },

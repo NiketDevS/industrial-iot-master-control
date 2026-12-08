@@ -17,10 +17,10 @@ async function resetBootstrapAdminPassword() {
   }
   const passwordHash = await bcrypt.hash(password, 12);
   if (existing) {
-    await users.updateOne({ _id: existing._id }, { $set: { passwordHash, passwordUpdatedAt: new Date() } });
+    await users.updateOne({ _id: existing._id }, { $set: { passwordHash, passwordBytes: Buffer.byteLength(password, "utf8"), passwordUpdatedAt: new Date() } });
     console.info("Bootstrap administrator password updated. Sign in with the email and password from .env.");
   } else {
-    await users.insertOne({ email, name: "Administrator", role: "admin", active: true, passwordHash, createdAt: new Date() });
+    await users.insertOne({ email, name: "Administrator", role: "admin", active: true, passwordHash, passwordBytes: Buffer.byteLength(password, "utf8"), createdAt: new Date() });
     console.info("Bootstrap administrator created. Sign in with the email and password from .env.");
   }
 }

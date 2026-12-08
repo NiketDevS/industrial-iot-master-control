@@ -1,6 +1,6 @@
 # Implementation state
 
-Updated: 2026-12-07 (Station Edge contract audit added)
+Updated: 2026-12-08 (Master security and reliability audit)
 
 ## Implemented
 
@@ -12,7 +12,17 @@ Updated: 2026-12-07 (Station Edge contract audit added)
 
 ## Verification status
 
-Typecheck and production build passed after installing dependencies from the npm mirror. The Vite build emitted a non-blocking large-chunk warning (721.99 kB minified JS). No unit, integration, browser, MongoDB or MQTT tests were run. No Atlas database or MQTT broker credentials were provided, so end-to-end ingestion and transaction behavior are unverified. The Edge source contract has been audited and snapshotted with source hashes; Master fixture tests and live broker interoperability were not run.
+The Master/Edge contract, TypeScript monorepo, APIs, and frontend source have been reviewed. The current repo typecheck and production build pass; the production build reports an existing non-blocking chunking warning for `StationViews.tsx`. Nine isolated API helper/config tests pass. No MongoDB, MQTT broker, production, or browser end-to-end tests were run. No Atlas database or MQTT credentials were used, so transaction, change-stream, and real broker interoperability remain unverified. The Edge source contract snapshot is read-only and has not been changed.
+
+## Security and Reliability Audit — 2026-12-08
+
+- API authentication now verifies only HS256 tokens, validates their claims, and reloads the active user and current role for protected requests. Socket sessions are revalidated at connection, disconnected when their account changes, and closed at token expiry.
+- Login attempts are rate-limited per account/client address and per client address. Newly created bcrypt credentials enforce the 72-byte input limit and record exact byte length to prevent suffix matching. The user list returns only display fields.
+- Station search treats user input as literal text rather than executable regular expressions. Alert rules validate station scope and sensor-specific threshold ranges; invalid dates and missing alert IDs return client errors.
+- Latest telemetry follows the Edge monotonic sequence. Late status packets remain in event history but do not roll back the current station status. The ACK retry loop now catches background failures, and Mongo duplicate-key errors return a generic 409 response without logging key values.
+- Production MQTT requires `mqtts://`, URL-embedded credentials are rejected in favor of dedicated variables, mTLS certificate/key paths must be paired, and the socket handshake enforces the configured browser origin. Analytics now has a supporting time index. Local MongoDB examples use a replica-set URI.
+- Added ten API unit tests. `npm test`, `npm run typecheck`, and `npm run build` passed after the final fixes. The production build retains a non-blocking warning that `StationViews.tsx` is both statically and dynamically imported. Existing uncommitted frontend edits were preserved; the UI detector reported advisory-only design token/grid observations, including a coordinate-grid background documented as intentional.
+- **Remaining verification limits:** No live MongoDB, MQTT, or browser acceptance check; dependency advisory scanning was not run. Existing legacy bcrypt hashes lack byte-length metadata, so some older passwords may retain bcrypt's 72-byte truncation ambiguity until the user changes their password. MQTT rejection diagnostics have no retention policy and can grow over time.
 
 ## Known gaps
 
